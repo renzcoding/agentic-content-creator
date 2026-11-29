@@ -60,7 +60,7 @@ class TestDivisionRegistry(unittest.TestCase):
     def test_validates_agent_membership_references(self):
         agent_id = create_agent_id()
         self.division.assign_agent(agent_id)
-        self.division.set_manager(agent_id)
+        self.division.set_division_head(agent_id)
         self.registry.register(self.division)
 
         self.registry.validate_agent_references({agent_id})
@@ -73,10 +73,10 @@ class TestDivisionRegistry(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.registry.validate_agent_references(set())
 
-    def test_rejects_unknown_manager_reference(self):
+    def test_rejects_unknown_division_head_reference(self):
         agent_id = create_agent_id()
         self.division.assign_agent(agent_id)
-        self.division.set_manager(agent_id)
+        self.division.set_division_head(agent_id)
         self.registry.register(self.division)
 
         with self.assertRaises(ValueError):

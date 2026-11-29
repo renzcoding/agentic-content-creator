@@ -18,6 +18,7 @@ class BaseAgent(ABC):
         division_id: str | None = None,
         manager_agent_id: str | None = None,
         model_configuration: AgentModelConfiguration | None = None,
+        job_title: str | None = None,
     ) -> None:
         """Initialize permanent identity and optional organizational metadata."""
 
@@ -45,6 +46,7 @@ class BaseAgent(ABC):
         for field_name, field_value in (
             ("formal_name", formal_name),
             ("division_id", division_id),
+            ("job_title", job_title),
         ):
             if field_value is not None:
                 if not isinstance(field_value, str):
@@ -57,6 +59,11 @@ class BaseAgent(ABC):
         if manager_agent_id is not None:
             if not isinstance(manager_agent_id, str):
                 raise TypeError("Manager agent ID must be a string or None.")
+
+            manager_agent_id = manager_agent_id.strip()
+
+            if not manager_agent_id:
+                raise ValueError("Manager agent ID must not be empty.")
 
             try:
                 manager_agent_id = str(UUID(manager_agent_id))
@@ -85,6 +92,7 @@ class BaseAgent(ABC):
         self.formal_name = formal_name.strip() if formal_name is not None else None
         self.division_id = division_id.strip() if division_id is not None else None
         self.manager_agent_id = manager_agent_id
+        self.job_title = job_title.strip() if job_title is not None else None
         self._model_configuration = model_configuration
 
     @property
@@ -106,6 +114,40 @@ class BaseAgent(ABC):
             )
 
         self._model_configuration = configuration
+
+    def _update_organization(
+        self,
+        division_id: str | None,
+        manager_agent_id: str | None,
+    ) -> None:
+        """Update organizational references after validating both values."""
+        if division_id is not None:
+            if not isinstance(division_id, str):
+                raise TypeError("Division ID must be a string or None.")
+
+            division_id = division_id.strip()
+
+            if not division_id:
+                raise ValueError("Division ID must not be empty.")
+
+        if manager_agent_id is not None:
+            if not isinstance(manager_agent_id, str):
+                raise TypeError("Manager agent ID must be a string or None.")
+
+            manager_agent_id = manager_agent_id.strip()
+
+            if not manager_agent_id:
+                raise ValueError("Manager agent ID must not be empty.")
+
+            try:
+                manager_agent_id = str(UUID(manager_agent_id))
+            except ValueError as error:
+                raise ValueError(
+                    "Manager agent ID must be a valid UUID."
+                ) from error
+
+        self.division_id = division_id
+        self.manager_agent_id = manager_agent_id
 
     @property
     def agent_id(self) -> str:

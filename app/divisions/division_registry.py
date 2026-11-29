@@ -40,7 +40,7 @@ class DivisionRegistry:
         return list(self._divisions.values())
 
     def validate_agent_references(self, agent_ids: set[str]) -> None:
-        """Ensure all Division members and managers reference known Agents."""
+        """Ensure all Division members and heads reference known Agents."""
         if not isinstance(agent_ids, set):
             raise TypeError("Agent IDs must be provided as a set.")
 
@@ -58,12 +58,12 @@ class DivisionRegistry:
                         f"unknown Agent '{agent_id}'."
                     )
 
-            manager_agent_id = division.manager_agent_id
+            division_head_agent_id = division.division_head_agent_id
             if (
-                manager_agent_id is not None
-                and manager_agent_id not in agent_ids
+                division_head_agent_id is not None
+                and division_head_agent_id not in agent_ids
             ):
                 raise ValueError(
                     f"Division '{division.division_id}' references "
-                    f"unknown manager Agent '{manager_agent_id}'."
+                    f"unknown Division Head Agent '{division_head_agent_id}'."
                 )

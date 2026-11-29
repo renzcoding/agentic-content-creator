@@ -96,6 +96,41 @@ class TestBaseAgent(unittest.TestCase):
         self.assertIsNone(self.agent.division_id)
         self.assertIsNone(self.agent.manager_agent_id)
 
+
+    def test_accepts_job_title(self):
+        """Verify an organizational job title is stored."""
+        agent = ExampleAgent(
+            "Example",
+            "Testing",
+            job_title="Division Head",
+        )
+
+        self.assertEqual(agent.job_title, "Division Head")
+
+    def test_defaults_job_title_to_none(self):
+        """Verify job title defaults to None."""
+        self.assertIsNone(self.agent.job_title)
+
+    def test_normalizes_job_title(self):
+        """Verify surrounding whitespace is removed from job titles."""
+        agent = ExampleAgent(
+            "Example",
+            "Testing",
+            job_title="  Senior Manager  ",
+        )
+
+        self.assertEqual(agent.job_title, "Senior Manager")
+
+    def test_rejects_non_string_job_title(self):
+        """Verify job titles must be strings or None."""
+        with self.assertRaises(TypeError):
+            ExampleAgent("Example", "Testing", job_title=123)
+
+    def test_rejects_empty_job_title(self):
+        """Verify empty job titles are rejected."""
+        with self.assertRaises(ValueError):
+            ExampleAgent("Example", "Testing", job_title="   ")
+
     def test_preserves_legacy_constructor_arguments(self):
         """Verify the legacy memory argument remains compatible."""
         self.assertIs(self.agent.memory, self.memory)
@@ -249,6 +284,100 @@ class TestBaseAgent(unittest.TestCase):
         """Verify internal management rejects invalid configuration types."""
         with self.assertRaisesRegex(TypeError, "AgentModelConfiguration"):
             self.agent._update_model_configuration(object())
+
+
+    def test_updates_organizational_metadata_internally(self):
+        """Verify internal management updates organizational references."""
+        manager_id = str(uuid.uuid4())
+
+        self.agent._update_organization(
+            "engineering_technology",
+            manager_id,
+        )
+
+        self.assertEqual(
+            self.agent.division_id,
+            "engineering_technology",
+        )
+        self.assertEqual(self.agent.manager_agent_id, manager_id)
+
+    def test_normalizes_organizational_metadata_internally(self):
+        """Verify organizational references are normalized."""
+        manager_id = str(uuid.uuid4())
+
+        self.agent._update_organization(
+            " engineering_technology ",
+            f" {manager_id} ",
+        )
+
+        self.assertEqual(
+            self.agent.division_id,
+            "engineering_technology",
+        )
+        self.assertEqual(self.agent.manager_agent_id, manager_id)
+
+    def test_clears_organizational_metadata_internally(self):
+        """Verify internal management can clear organizational references."""
+        self.agent._update_organization(
+            "engineering_technology",
+            str(uuid.uuid4()),
+        )
+
+        self.agent._update_organization(None, None)
+
+        self.assertIsNone(self.agent.division_id)
+        self.assertIsNone(self.agent.manager_agent_id)
+
+    def test_rejects_invalid_internal_division_id(self):
+        """Verify invalid Division IDs are rejected without partial updates."""
+        original_manager_id = str(uuid.uuid4())
+        self.agent._update_organization(
+            "engineering_technology",
+            original_manager_id,
+        )
+
+        with self.assertRaises(TypeError):
+            self.agent._update_organization(123, None)
+
+        self.assertEqual(
+            self.agent.division_id,
+            "engineering_technology",
+        )
+        self.assertEqual(
+            self.agent.manager_agent_id,
+            original_manager_id,
+        )
+
+    def test_rejects_empty_internal_division_id(self):
+        """Verify empty Division IDs are rejected."""
+        with self.assertRaises(ValueError):
+            self.agent._update_organization(" ", None)
+
+        self.assertIsNone(self.agent.division_id)
+        self.assertIsNone(self.agent.manager_agent_id)
+
+    def test_rejects_invalid_internal_manager_id_atomically(self):
+        """Verify invalid manager IDs do not partially update metadata."""
+        original_manager_id = str(uuid.uuid4())
+        self.agent._update_organization(
+            "engineering_technology",
+            original_manager_id,
+        )
+
+        with self.assertRaises(ValueError):
+            self.agent._update_organization(
+                "content_development",
+                "invalid-uuid",
+            )
+
+        self.assertEqual(
+            self.agent.division_id,
+            "engineering_technology",
+        )
+        self.assertEqual(
+            self.agent.manager_agent_id,
+            original_manager_id,
+        )
 
 
 

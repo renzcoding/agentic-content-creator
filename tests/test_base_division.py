@@ -10,7 +10,7 @@ def create_agent_id():
 
 
 class TestBaseDivision(unittest.TestCase):
-    """Test Division identity, membership, and manager relationships."""
+    """Test Division identity, membership, and Division Head relationships."""
 
     def setUp(self):
         """Create a Division with stable organizational identity."""
@@ -74,7 +74,36 @@ class TestBaseDivision(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.division.remove_agent(self.agent_id)
 
-    def test_assigns_manager_from_existing_member(self):
+    def test_assigns_division_head_from_existing_member(self):
+        self.division.assign_agent(self.agent_id)
+        self.division.set_division_head(self.agent_id)
+
+        self.assertEqual(
+            self.division.division_head_agent_id,
+            self.agent_id,
+        )
+
+    def test_rejects_division_head_who_is_not_a_member(self):
+        with self.assertRaises(ValueError):
+            self.division.set_division_head(self.agent_id)
+
+    def test_releases_division_head_relationship(self):
+        self.division.assign_agent(self.agent_id)
+        self.division.set_division_head(self.agent_id)
+        self.division.set_division_head(None)
+
+        self.assertIsNone(self.division.division_head_agent_id)
+
+    def test_prevents_removing_current_division_head(self):
+        self.division.assign_agent(self.agent_id)
+        self.division.set_division_head(self.agent_id)
+
+        with self.assertRaises(ValueError):
+            self.division.remove_agent(self.agent_id)
+
+
+    def test_preserves_legacy_manager_api(self):
+        """Verify the legacy manager API delegates to Division Head."""
         self.division.assign_agent(self.agent_id)
         self.division.set_manager(self.agent_id)
 
@@ -82,24 +111,10 @@ class TestBaseDivision(unittest.TestCase):
             self.division.manager_agent_id,
             self.agent_id,
         )
-
-    def test_rejects_manager_who_is_not_a_member(self):
-        with self.assertRaises(ValueError):
-            self.division.set_manager(self.agent_id)
-
-    def test_releases_manager_relationship(self):
-        self.division.assign_agent(self.agent_id)
-        self.division.set_manager(self.agent_id)
-        self.division.set_manager(None)
-
-        self.assertIsNone(self.division.manager_agent_id)
-
-    def test_prevents_removing_current_manager(self):
-        self.division.assign_agent(self.agent_id)
-        self.division.set_manager(self.agent_id)
-
-        with self.assertRaises(ValueError):
-            self.division.remove_agent(self.agent_id)
+        self.assertEqual(
+            self.division.division_head_agent_id,
+            self.agent_id,
+        )
 
 
 if __name__ == "__main__":

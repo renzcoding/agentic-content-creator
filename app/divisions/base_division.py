@@ -1,6 +1,7 @@
 import re
 from uuid import UUID
 
+
 class BaseDivision:
     """Represent an organizational unit and its Agent membership."""
 
@@ -27,7 +28,7 @@ class BaseDivision:
         self.name = name.strip()
         self.description = description
         self._agent_ids: set[str] = set()
-        self._manager_agent_id: str | None = None
+        self._division_head_agent_id: str | None = None
 
     @property
     def division_id(self) -> str:
@@ -40,9 +41,14 @@ class BaseDivision:
         return tuple(sorted(self._agent_ids))
 
     @property
+    def division_head_agent_id(self) -> str | None:
+        """Return the Agent ID assigned as Division Head."""
+        return self._division_head_agent_id
+
+    @property
     def manager_agent_id(self) -> str | None:
-        """Return the Agent ID assigned as Division manager."""
-        return self._manager_agent_id
+        """Return the legacy Division manager reference."""
+        return self.division_head_agent_id
 
     def has_agent(self, agent_id: str) -> bool:
         """Check whether an Agent belongs to this Division."""
@@ -58,27 +64,33 @@ class BaseDivision:
         self._agent_ids.add(agent_id)
 
     def remove_agent(self, agent_id: str) -> None:
-        """Remove an Agent unless it is the current Division manager."""
+        """Remove an Agent unless it is the current Division Head."""
         if agent_id not in self._agent_ids:
             raise ValueError("Agent is not a member of this Division.")
 
-        if agent_id == self._manager_agent_id:
-            raise ValueError("Release the manager relationship before removal.")
+        if agent_id == self._division_head_agent_id:
+            raise ValueError(
+                "Release the Division Head designation before removal."
+            )
 
         self._agent_ids.remove(agent_id)
 
-    def set_manager(self, agent_id: str | None) -> None:
-        """Assign a Division manager who must already be a member."""
+    def set_division_head(self, agent_id: str | None) -> None:
+        """Assign a Division Head who must already be a member."""
         if agent_id is None:
-            self._manager_agent_id = None
+            self._division_head_agent_id = None
             return
 
         self._validate_agent_id(agent_id)
 
         if agent_id not in self._agent_ids:
-            raise ValueError("Division manager must be a Division member.")
+            raise ValueError("Division Head must be a Division member.")
 
-        self._manager_agent_id = agent_id
+        self._division_head_agent_id = agent_id
+
+    def set_manager(self, agent_id: str | None) -> None:
+        """Preserve the legacy API for assigning a Division manager."""
+        self.set_division_head(agent_id)
 
     @staticmethod
     def _validate_agent_id(agent_id: str) -> None:
