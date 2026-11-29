@@ -222,6 +222,34 @@ class TestBaseAgent(unittest.TestCase):
         with self.assertRaises(AttributeError):
             agent.model_configuration = AgentModelConfiguration()
 
+    def test_updates_model_configuration_internally(self):
+        """Verify internal management can update model configuration."""
+        configuration = AgentModelConfiguration(
+            preferred_model_id="ollama_qwen",
+            selection_strategy="preferred",
+        )
+
+        self.agent._update_model_configuration(configuration)
+
+        self.assertIs(self.agent.model_configuration, configuration)
+
+    def test_resets_model_configuration_internally(self):
+        """Verify internal management can reset model configuration."""
+        configuration = AgentModelConfiguration(
+            preferred_model_id="ollama_qwen",
+            selection_strategy="preferred",
+        )
+        self.agent._update_model_configuration(configuration)
+
+        self.agent._update_model_configuration(None)
+
+        self.assertIsNone(self.agent.model_configuration)
+
+    def test_rejects_invalid_internal_model_configuration(self):
+        """Verify internal management rejects invalid configuration types."""
+        with self.assertRaisesRegex(TypeError, "AgentModelConfiguration"):
+            self.agent._update_model_configuration(object())
+
 
 
 if __name__ == "__main__":

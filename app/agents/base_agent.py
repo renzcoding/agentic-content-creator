@@ -92,6 +92,21 @@ class BaseAgent(ABC):
         """Return the optional agent-specific model configuration."""
         return self._model_configuration
 
+    def _update_model_configuration(
+        self,
+        configuration: AgentModelConfiguration | None,
+    ) -> None:
+        """Update the runtime model configuration through internal management."""
+        if configuration is not None and not isinstance(
+            configuration,
+            AgentModelConfiguration,
+        ):
+            raise TypeError(
+                "Model configuration must be an AgentModelConfiguration or None."
+            )
+
+        self._model_configuration = configuration
+
     @property
     def agent_id(self) -> str:
         """Return the permanent, read-only agent identifier."""

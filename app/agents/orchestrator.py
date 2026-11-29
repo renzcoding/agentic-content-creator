@@ -1,16 +1,44 @@
 from app.agents.base_agent import BaseAgent
 from app.core.agent_registry import AgentRegistry
+from app.services.agent_configuration import AgentConfigurationManager
 
 
 class AgentOrchestrator:
     """Coordinate Agent registration and task execution."""
 
-    def __init__(self, registry: AgentRegistry | None = None) -> None:
-        """Initialize the Orchestrator with an AgentRegistry."""
+    def __init__(
+        self,
+        registry: AgentRegistry | None = None,
+        configuration_manager: AgentConfigurationManager | None = None,
+    ) -> None:
+        """Initialize the Orchestrator with optional configuration management."""
         if registry is not None and not isinstance(registry, AgentRegistry):
             raise TypeError("Registry must be an AgentRegistry instance.")
 
-        self.registry = registry if registry is not None else AgentRegistry()
+        if configuration_manager is not None and not isinstance(
+            configuration_manager,
+            AgentConfigurationManager,
+        ):
+            raise TypeError(
+                "Configuration manager must be an "
+                "AgentConfigurationManager instance."
+            )
+
+        if configuration_manager is not None:
+            if (
+                registry is not None
+                and registry is not configuration_manager.agent_registry
+            ):
+                raise ValueError(
+                    "Registry must match the Configuration Manager's "
+                    "Agent registry."
+                )
+
+            self.registry = configuration_manager.agent_registry
+        else:
+            self.registry = registry if registry is not None else AgentRegistry()
+
+        self.configuration_manager = configuration_manager
 
     @property
     def agents(self) -> dict[str, BaseAgent]:
@@ -21,7 +49,7 @@ class AgentOrchestrator:
         }
 
     def register_agent(self, agent: BaseAgent) -> None:
-        """Register an Agent while preserving legacy name validation."""
+        """Register an Agent and optionally synchronize its configuration."""
         if not isinstance(agent, BaseAgent):
             raise TypeError("Only BaseAgent instances can be registered.")
 
@@ -32,7 +60,10 @@ class AgentOrchestrator:
                 f"Agent '{agent.name}' is already registered."
             )
 
-        self.registry.register(agent)
+        if self.configuration_manager is not None:
+            self.configuration_manager.register_agent(agent)
+        else:
+            self.registry.register(agent)
 
     def list_agents(self) -> list[dict[str, str]]:
         """Return the names and roles of all registered Agents."""
