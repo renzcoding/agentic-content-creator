@@ -7,6 +7,17 @@ class OllamaProvider(BaseLLMProvider):
 
     def generate(self, prompt: str) -> str:
         """Generate text using the configured local Ollama model."""
-
-        # Delegate text generation to the Ollama service.
         return generate_response(prompt)
+
+    def generate_with_model(
+        self,
+        prompt: str,
+        model_name: str,
+        max_output_tokens: int | None = None,
+    ) -> str:
+        """Generate text using an explicitly selected Ollama model."""
+        return generate_response(
+            prompt,
+            model_name=model_name,
+            max_output_tokens=max_output_tokens,
+        )

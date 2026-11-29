@@ -2,6 +2,7 @@ from abc import ABC, abstractmethod
 from uuid import UUID, uuid4
 
 from app.memory.base_memory import BaseMemory
+from app.services.llm.agent_model_configuration import AgentModelConfiguration
 
 
 class BaseAgent(ABC):
@@ -16,6 +17,7 @@ class BaseAgent(ABC):
         formal_name: str | None = None,
         division_id: str | None = None,
         manager_agent_id: str | None = None,
+        model_configuration: AgentModelConfiguration | None = None,
     ) -> None:
         """Initialize permanent identity and optional organizational metadata."""
 
@@ -29,6 +31,15 @@ class BaseAgent(ABC):
         # Validate the optional memory dependency against its shared contract.
         if memory is not None and not isinstance(memory, BaseMemory):
             raise TypeError("Memory must implement BaseMemory.")
+
+        # Validate optional agent-specific model configuration.
+        if model_configuration is not None and not isinstance(
+            model_configuration,
+            AgentModelConfiguration,
+        ):
+            raise TypeError(
+                "Model configuration must be an AgentModelConfiguration or None."
+            )
 
         # Validate optional organizational metadata.
         for field_name, field_value in (
@@ -74,6 +85,12 @@ class BaseAgent(ABC):
         self.formal_name = formal_name.strip() if formal_name is not None else None
         self.division_id = division_id.strip() if division_id is not None else None
         self.manager_agent_id = manager_agent_id
+        self._model_configuration = model_configuration
+
+    @property
+    def model_configuration(self) -> AgentModelConfiguration | None:
+        """Return the optional agent-specific model configuration."""
+        return self._model_configuration
 
     @property
     def agent_id(self) -> str:

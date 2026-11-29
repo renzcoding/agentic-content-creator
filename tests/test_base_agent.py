@@ -4,6 +4,7 @@ from unittest.mock import Mock
 
 from app.agents.base_agent import BaseAgent
 from app.memory.base_memory import BaseMemory
+from app.services.llm.agent_model_configuration import AgentModelConfiguration
 
 
 class ExampleAgent(BaseAgent):
@@ -183,6 +184,44 @@ class TestBaseAgent(unittest.TestCase):
 
         self.assertEqual(agent.formal_name, "Example Specialist")
         self.assertEqual(agent.division_id, "engineering_technology")
+
+
+    def test_model_configuration_defaults_to_none(self):
+        """Verify model configuration defaults to None."""
+        agent = ExampleAgent("Example", "Testing")
+
+        self.assertIsNone(agent.model_configuration)
+
+    def test_accepts_agent_model_configuration(self):
+        """Verify a valid agent model configuration is stored."""
+        configuration = AgentModelConfiguration(
+            preferred_model_id="ollama_qwen",
+            selection_strategy="preferred",
+        )
+        agent = ExampleAgent(
+            "Example",
+            "Testing",
+            model_configuration=configuration,
+        )
+
+        self.assertIs(agent.model_configuration, configuration)
+
+    def test_rejects_invalid_model_configuration(self):
+        """Verify invalid model configuration types are rejected."""
+        with self.assertRaisesRegex(TypeError, "AgentModelConfiguration"):
+            ExampleAgent(
+                "Example",
+                "Testing",
+                model_configuration=object(),
+            )
+
+    def test_model_configuration_is_read_only(self):
+        """Verify the public model configuration property is read-only."""
+        agent = ExampleAgent("Example", "Testing")
+
+        with self.assertRaises(AttributeError):
+            agent.model_configuration = AgentModelConfiguration()
+
 
 
 if __name__ == "__main__":

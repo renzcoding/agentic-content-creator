@@ -83,5 +83,68 @@ class TestOllamaService(unittest.TestCase):
             generate_response("Test prompt")
 
 
+    @patch("app.services.ollama_service.urlopen")
+    def test_uses_custom_model_and_output_tokens(self, mock_urlopen):
+        """Verify custom model settings are sent to the Ollama API."""
+        from app.services.ollama_service import OLLAMA_URL
+
+        mock_urlopen.return_value = BytesIO(
+            b'{"response": "Generated response"}'
+        )
+
+        generate_response(
+            "Test prompt",
+            model_name="qwen2.5:7b",
+            max_output_tokens=1024,
+        )
+
+        request = mock_urlopen.call_args.args[0]
+        payload = json.loads(request.data.decode("utf-8"))
+
+        self.assertEqual(request.full_url, OLLAMA_URL)
+        self.assertEqual(payload["model"], "qwen2.5:7b")
+        self.assertEqual(payload["options"]["num_predict"], 1024)
+
+    @patch("app.services.ollama_service.urlopen")
+    def test_preserves_legacy_model_and_token_defaults(self, mock_urlopen):
+        """Verify legacy defaults remain unchanged."""
+        from app.services.ollama_service import (
+            DEFAULT_MAX_OUTPUT_TOKENS,
+            OLLAMA_MODEL,
+        )
+
+        mock_urlopen.return_value = BytesIO(
+            b'{"response": "Generated response"}'
+        )
+
+        generate_response("Test prompt")
+
+        request = mock_urlopen.call_args.args[0]
+        payload = json.loads(request.data.decode("utf-8"))
+
+        self.assertEqual(payload["model"], OLLAMA_MODEL)
+        self.assertEqual(
+            payload["options"]["num_predict"],
+            DEFAULT_MAX_OUTPUT_TOKENS,
+        )
+
+    def test_rejects_empty_model_name(self):
+        """Reject explicitly provided empty model names."""
+        with self.assertRaisesRegex(ValueError, "Model name"):
+            generate_response("Test prompt", model_name=" ")
+
+    def test_rejects_invalid_output_token_limit(self):
+        """Reject invalid output token limits."""
+        for value in (0, -1, True, "128"):
+            with self.subTest(value=value):
+                with self.assertRaises(
+                    (TypeError, ValueError)
+                ):
+                    generate_response(
+                        "Test prompt",
+                        max_output_tokens=value,
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()

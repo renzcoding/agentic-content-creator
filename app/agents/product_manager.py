@@ -9,6 +9,7 @@ from app.agents.base_agent import BaseAgent
 from app.memory.base_memory import BaseMemory
 from app.memory.conversation_memory import ConversationMemory
 from app.services.llm.base_provider import BaseLLMProvider
+from app.services.llm.agent_model_configuration import AgentModelConfiguration
 from app.services.llm.ollama_provider import OllamaProvider
 from app.utils.token_estimator import estimate_tokens
 
@@ -24,12 +25,14 @@ class ProductManagerAgent(BaseAgent):
         history_limit: int = 5,
         session_id: str = "default",
         prompt_token_budget: int = PROMPT_TOKEN_BUDGET,
+        model_configuration: AgentModelConfiguration | None = None,
     ) -> None:
         """Initialize the agent with optional memory and LLM dependencies."""
         super().__init__(
             name="Product Manager",
             role="Product planning and requirements",
             memory=memory,
+            model_configuration=model_configuration,
         )
 
         # Validate numeric configuration types before comparing their values.
@@ -258,8 +261,26 @@ class ProductManagerAgent(BaseAgent):
         # Store the final prompt token estimate before provider generation.
         self.last_prompt_token_estimate = estimate_tokens(prompt)
 
-        # Generate the response before updating conversation history.
-        response = self.provider.generate(prompt)
+        # Generate using agent-specific configuration when available.
+        if self.model_configuration is None:
+            response = self.provider.generate(prompt)
+        else:
+            generate_with_configuration = getattr(
+                self.provider,
+                "generate_with_configuration",
+                None,
+            )
+
+            if not callable(generate_with_configuration):
+                raise TypeError(
+                    "Provider must support generate_with_configuration "
+                    "when agent model configuration is set."
+                )
+
+            response = generate_with_configuration(
+                prompt,
+                self.model_configuration,
+            )
 
         # Validate provider output before updating conversation history.
         if not isinstance(response, str) or not response.strip():

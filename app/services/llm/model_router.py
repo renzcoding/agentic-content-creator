@@ -1,3 +1,6 @@
+from app.services.llm.agent_model_configuration import (
+    AgentModelConfiguration,
+)
 from app.services.llm.base_provider import BaseLLMProvider
 from app.services.llm.model_budget_manager import (
     BudgetExceededError,
@@ -139,61 +142,184 @@ class ModelRouter(BaseLLMProvider):
         self.last_selected_model_id: str | None = None
 
     def generate(self, prompt: str) -> str:
-        """Generate text using ordered candidates with bounded retries."""
-        # Validate the generation request before selecting a model.
+        """Generate text using the router's legacy global configuration."""
+        return self._generate(prompt, agent_configuration=None)
+
+    def generate_with_configuration(
+        self,
+        prompt: str,
+        configuration: AgentModelConfiguration,
+    ) -> str:
+        """Generate text using request-scoped agent model preferences."""
+        if not isinstance(configuration, AgentModelConfiguration):
+            raise TypeError(
+                "Configuration must be an AgentModelConfiguration instance."
+            )
+
+        return self._generate(
+            prompt,
+            agent_configuration=configuration,
+        )
+
+    def _select_configurations(
+        self,
+        agent_configuration: AgentModelConfiguration | None,
+    ) -> list:
+        """Resolve eligible models using request-scoped selection rules."""
+        if agent_configuration is None:
+            return self._selection_policy.select_models(
+                required_capabilities=self._required_capabilities,
+                preferred_model_id=self._preferred_model_id,
+                approved_model_ids=self._approved_model_ids,
+            )
+
+        required_capabilities = tuple(
+            dict.fromkeys(
+                self._required_capabilities
+                + agent_configuration.required_capabilities
+            )
+        )
+
+        strategy = agent_configuration.selection_strategy
+        preferred_model_id = agent_configuration.preferred_model_id
+
+        if strategy == "manual":
+            return self._selection_policy.select_models(
+                required_capabilities=required_capabilities,
+                preferred_model_id=preferred_model_id,
+                approved_model_ids=self._approved_model_ids,
+            )
+
+        configurations = self._selection_policy.select_models(
+            required_capabilities=required_capabilities,
+            approved_model_ids=self._approved_model_ids,
+        )
+
+        if strategy == "preferred":
+            preferred_configuration = next(
+                (
+                    configuration
+                    for configuration in configurations
+                    if configuration.model_id == preferred_model_id
+                ),
+                None,
+            )
+
+            if preferred_configuration is None:
+                if not agent_configuration.fallback_enabled:
+                    raise ValueError(
+                        f"Preferred model '{preferred_model_id}' "
+                        "is not eligible."
+                    )
+            else:
+                configurations = [
+                    preferred_configuration,
+                    *[
+                        configuration
+                        for configuration in configurations
+                        if configuration.model_id != preferred_model_id
+                    ],
+                ]
+
+        if not agent_configuration.fallback_enabled:
+            return configurations[:1]
+
+        return configurations
+
+    def _generate(
+        self,
+        prompt: str,
+        agent_configuration: AgentModelConfiguration | None,
+    ) -> str:
+        """Execute generation without mutating shared router configuration."""
         if not isinstance(prompt, str):
             raise TypeError("Prompt must be a string.")
         if not prompt.strip():
             raise ValueError("Prompt must not be empty.")
 
-        # Clear previous success metadata for the new valid request.
         self.last_selected_model_id = None
 
-        # Retrieve eligible candidates while enforcing approval rules.
-        configurations = self._selection_policy.select_models(
-            required_capabilities=self._required_capabilities,
-            preferred_model_id=self._preferred_model_id,
-            approved_model_ids=self._approved_model_ids,
-        )
+        configurations = self._select_configurations(agent_configuration)
         last_error = None
 
-        # Try each eligible candidate in deterministic priority order.
+        budget_max_output_tokens = (
+            agent_configuration.max_output_tokens
+            if (
+                agent_configuration is not None
+                and agent_configuration.max_output_tokens is not None
+            )
+            else self._max_output_tokens
+        )
+        provider_max_output_tokens = (
+            agent_configuration.max_output_tokens
+            if agent_configuration is not None
+            else None
+        )
+
+        fallback_enabled = (
+            agent_configuration.fallback_enabled
+            if agent_configuration is not None
+            else self._preferred_model_id is None
+        )
+
         for configuration in configurations:
             if not self._health_checker.check(configuration):
                 last_error = RuntimeError(
                     f"Model '{configuration.model_id}' is unhealthy."
                 )
+                if not fallback_enabled:
+                    raise last_error
                 continue
 
             provider_id = configuration.provider_id.strip().lower()
             provider = self._providers.get(provider_id)
+
             if provider is None:
                 last_error = RuntimeError(
                     f"No provider registered for '{configuration.provider_id}'."
                 )
+                if not fallback_enabled:
+                    raise last_error
                 continue
 
-            # Enforce the configured model budget before provider generation.
             if self._budget_manager is not None:
                 try:
                     self._budget_manager.check_request(
                         configuration=configuration,
                         prompt=prompt,
-                        max_output_tokens=self._max_output_tokens,
+                        max_output_tokens=budget_max_output_tokens,
                     )
                 except BudgetExceededError as error:
-                    if self._preferred_model_id is not None:
+                    if not fallback_enabled:
                         raise
-
                     last_error = error
                     continue
 
             response = None
 
-            # Retry only provider generation and response validation.
             for _ in range(self._max_retries + 1):
                 try:
-                    generated_response = provider.generate(prompt)
+                    if agent_configuration is not None:
+                        generate_with_model = getattr(
+                            provider,
+                            "generate_with_model",
+                            None,
+                        )
+
+                        if not callable(generate_with_model):
+                            raise TypeError(
+                                "Provider does not support model-aware "
+                                "generation required by agent configuration."
+                            )
+
+                        generated_response = generate_with_model(
+                            prompt,
+                            model_name=configuration.model_name,
+                            max_output_tokens=provider_max_output_tokens,
+                        )
+                    else:
+                        generated_response = provider.generate(prompt)
+
                     if (
                         not isinstance(generated_response, str)
                         or not generated_response.strip()
@@ -201,26 +327,29 @@ class ModelRouter(BaseLLMProvider):
                         raise RuntimeError(
                             "LLM provider must return a non-empty string."
                         )
+
                     response = generated_response.strip()
                     break
+
                 except Exception as error:
                     last_error = error
 
             if response is None:
+                if not fallback_enabled:
+                    raise last_error
                 continue
 
-            # Record the successful model before updating usage telemetry.
             self.last_selected_model_id = configuration.model_id
 
-            # Usage tracking failures must not trigger another generation.
             self._usage_tracker.record_usage(
                 configuration=configuration,
                 input_tokens=estimate_tokens(prompt),
                 output_tokens=estimate_tokens(response),
             )
+
             return response
 
-        # Report the final failure if every eligible candidate failed.
         if last_error is not None:
             raise last_error
+
         raise RuntimeError("No eligible model could generate a response.")

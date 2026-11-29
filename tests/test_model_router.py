@@ -12,7 +12,9 @@ from app.services.llm.model_registry import ModelRegistry
 from app.services.llm.model_router import ModelRouter
 from app.services.llm.model_selection_policy import ModelSelectionPolicy
 from app.services.llm.model_usage_tracker import ModelUsageTracker
-
+from app.services.llm.agent_model_configuration import (
+    AgentModelConfiguration,
+)
 
 class FakeProvider(BaseLLMProvider):
     """Provide deterministic text generation for router tests."""
@@ -600,6 +602,736 @@ class TestModelRouter(unittest.TestCase):
                 budget_manager=budget_manager,
             )
 
+
+
+    def test_generates_with_agent_model_configuration(self):
+        """Verify agent settings reach the selected model-aware provider."""
+
+        class ModelAwareProvider(FakeProvider):
+            def __init__(self):
+                super().__init__()
+                self.received_model_settings = []
+
+            def generate_with_model(
+                self,
+                prompt,
+                model_name,
+                max_output_tokens=None,
+            ):
+                self.received_prompts.append(prompt)
+                self.received_model_settings.append(
+                    (model_name, max_output_tokens)
+                )
+                return self.response
+
+        provider = ModelAwareProvider()
+
+        router = ModelRouter(
+            registry=self.registry,
+            selection_policy=self.selection_policy,
+            health_checker=self.health_checker,
+            usage_tracker=self.usage_tracker,
+            providers={"ollama": provider},
+        )
+
+        agent_configuration = AgentModelConfiguration(
+            preferred_model_id="local-qwen",
+            selection_strategy="preferred",
+            max_output_tokens=256,
+            fallback_enabled=False,
+        )
+
+        response = router.generate_with_configuration(
+            "Generate for this agent",
+            agent_configuration,
+        )
+
+        self.assertEqual(response, "Generated response")
+        self.assertEqual(
+            provider.received_model_settings,
+            [("qwen2.5:0.5b", 256)],
+        )
+        self.assertEqual(
+            router.last_selected_model_id,
+            "local-qwen",
+        )
+
+
+    def test_preferred_selection_falls_back_when_model_is_ineligible(self):
+        """Fallback to an eligible model when the preferred model lacks capabilities."""
+
+        class ModelAwareProvider(FakeProvider):
+            def __init__(self):
+                super().__init__()
+                self.received_models = []
+
+            def generate_with_model(
+                self,
+                prompt,
+                model_name,
+                max_output_tokens=None,
+            ):
+                self.received_models.append(model_name)
+                return self.response
+
+        ineligible_model = ModelConfiguration(
+            model_id="vision-model",
+            provider_id="ollama",
+            model_name="vision-model",
+            is_local=True,
+            capabilities=("vision",),
+        )
+        self.registry.register(ineligible_model)
+
+        provider = ModelAwareProvider()
+        router = ModelRouter(
+            registry=self.registry,
+            selection_policy=self.selection_policy,
+            health_checker=self.health_checker,
+            usage_tracker=self.usage_tracker,
+            providers={"ollama": provider},
+        )
+
+        configuration = AgentModelConfiguration(
+            preferred_model_id="vision-model",
+            selection_strategy="preferred",
+            required_capabilities=("text-generation",),
+            fallback_enabled=True,
+        )
+
+        response = router.generate_with_configuration(
+            "Generate content",
+            configuration,
+        )
+
+        self.assertEqual(response, "Generated response")
+        self.assertEqual(
+            provider.received_models,
+            ["qwen2.5:0.5b"],
+        )
+        self.assertEqual(
+            router.last_selected_model_id,
+            "local-qwen",
+        )
+
+    def test_preferred_selection_rejects_ineligible_model_without_fallback(self):
+        """Reject an ineligible preferred model when fallback is disabled."""
+
+        ineligible_model = ModelConfiguration(
+            model_id="vision-model",
+            provider_id="ollama",
+            model_name="vision-model",
+            is_local=True,
+            capabilities=("vision",),
+        )
+        self.registry.register(ineligible_model)
+
+        configuration = AgentModelConfiguration(
+            preferred_model_id="vision-model",
+            selection_strategy="preferred",
+            required_capabilities=("text-generation",),
+            fallback_enabled=False,
+        )
+
+        with self.assertRaisesRegex(ValueError, "is not eligible"):
+            self.router.generate_with_configuration(
+                "Generate content",
+                configuration,
+            )
+
+        self.assertEqual(self.provider.received_prompts, [])
+        self.assertIsNone(self.router.last_selected_model_id)
+
+    def test_preferred_selection_falls_back_when_generation_fails(self):
+        """Verify preferred model failures use the next eligible model."""
+
+        class ModelAwareProvider(FakeProvider):
+            def __init__(self):
+                super().__init__()
+                self.received_models = []
+
+            def generate_with_model(
+                self,
+                prompt,
+                model_name,
+                max_output_tokens=None,
+            ):
+                self.received_models.append(model_name)
+
+                if model_name == "preferred-model":
+                    raise RuntimeError("Preferred model failed.")
+
+                return self.response
+
+        preferred_model = ModelConfiguration(
+            model_id="local-preferred",
+            provider_id="ollama",
+            model_name="preferred-model",
+            is_local=True,
+            capabilities=("text-generation",),
+        )
+        self.registry.register(preferred_model)
+
+        provider = ModelAwareProvider()
+
+        router = ModelRouter(
+            registry=self.registry,
+            selection_policy=self.selection_policy,
+            health_checker=self.health_checker,
+            usage_tracker=self.usage_tracker,
+            providers={"ollama": provider},
+        )
+
+        configuration = AgentModelConfiguration(
+            preferred_model_id="local-preferred",
+            selection_strategy="preferred",
+            fallback_enabled=True,
+        )
+
+        response = router.generate_with_configuration(
+            "Generate content",
+            configuration,
+        )
+
+        self.assertEqual(response, "Generated response")
+        self.assertEqual(
+            provider.received_models,
+            ["preferred-model", "qwen2.5:0.5b"],
+        )
+        self.assertEqual(
+            router.last_selected_model_id,
+            "local-qwen",
+        )
+
+    def test_preferred_selection_does_not_fallback_when_disabled(self):
+        """Ensure disabled fallback prevents switching from preferred model."""
+
+        class ModelAwareProvider(FakeProvider):
+            def __init__(self):
+                super().__init__()
+                self.received_models = []
+
+            def generate_with_model(
+                self,
+                prompt,
+                model_name,
+                max_output_tokens=None,
+            ):
+                self.received_models.append(model_name)
+                raise RuntimeError("Model generation failed.")
+
+        preferred_model = ModelConfiguration(
+            model_id="local-preferred",
+            provider_id="ollama",
+            model_name="preferred-model",
+            is_local=True,
+            capabilities=("text-generation",),
+        )
+        self.registry.register(preferred_model)
+
+        provider = ModelAwareProvider()
+
+        router = ModelRouter(
+            registry=self.registry,
+            selection_policy=self.selection_policy,
+            health_checker=self.health_checker,
+            usage_tracker=self.usage_tracker,
+            providers={"ollama": provider},
+        )
+
+        configuration = AgentModelConfiguration(
+            preferred_model_id="local-preferred",
+            selection_strategy="preferred",
+            fallback_enabled=False,
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "Model generation failed"):
+            router.generate_with_configuration(
+                "Generate content",
+                configuration,
+            )
+
+        self.assertEqual(
+            provider.received_models,
+            ["preferred-model"],
+        )
+        self.assertIsNone(router.last_selected_model_id)
+
+
+    def test_auto_strategy_ignores_preferred_model_id(self):
+        """Ensure auto strategy preserves local-first model selection."""
+
+        class ModelAwareProvider(FakeProvider):
+            def __init__(self):
+                super().__init__()
+                self.received_models = []
+
+            def generate_with_model(
+                self,
+                prompt,
+                model_name,
+                max_output_tokens=None,
+            ):
+                self.received_models.append(model_name)
+                return self.response
+
+        preferred_model = ModelConfiguration(
+            model_id="local-preferred",
+            provider_id="ollama",
+            model_name="preferred-model",
+            is_local=True,
+            capabilities=("text-generation",),
+        )
+        self.registry.register(preferred_model)
+
+        provider = ModelAwareProvider()
+
+        router = ModelRouter(
+            registry=self.registry,
+            selection_policy=self.selection_policy,
+            health_checker=self.health_checker,
+            usage_tracker=self.usage_tracker,
+            providers={"ollama": provider},
+        )
+
+        configuration = AgentModelConfiguration(
+            preferred_model_id="local-preferred",
+            selection_strategy="auto",
+        )
+
+        response = router.generate_with_configuration(
+            "Generate content",
+            configuration,
+        )
+
+        self.assertEqual(response, "Generated response")
+        self.assertEqual(
+            provider.received_models,
+            ["qwen2.5:0.5b"],
+        )
+        self.assertEqual(
+            router.last_selected_model_id,
+            "local-qwen",
+        )
+
+
+    def test_agent_manual_selection_uses_only_requested_model(self):
+        """Ensure manual agent selection never switches models."""
+
+        class ModelAwareProvider(FakeProvider):
+            def __init__(self):
+                super().__init__()
+                self.received_models = []
+
+            def generate_with_model(
+                self,
+                prompt,
+                model_name,
+                max_output_tokens=None,
+            ):
+                self.received_models.append(model_name)
+                return self.response
+
+        preferred_model = ModelConfiguration(
+            model_id="manual-model",
+            provider_id="ollama",
+            model_name="manual-model-v1",
+            is_local=True,
+            capabilities=("text-generation",),
+        )
+        self.registry.register(preferred_model)
+
+        provider = ModelAwareProvider()
+
+        router = ModelRouter(
+            registry=self.registry,
+            selection_policy=self.selection_policy,
+            health_checker=self.health_checker,
+            usage_tracker=self.usage_tracker,
+            providers={"ollama": provider},
+        )
+
+        configuration = AgentModelConfiguration(
+            preferred_model_id="manual-model",
+            selection_strategy="manual",
+            fallback_enabled=False,
+        )
+
+        response = router.generate_with_configuration(
+            "Generate content",
+            configuration,
+        )
+
+        self.assertEqual(response, "Generated response")
+        self.assertEqual(
+            provider.received_models,
+            ["manual-model-v1"],
+        )
+        self.assertEqual(
+            router.last_selected_model_id,
+            "manual-model",
+        )
+
+    def test_agent_manual_selection_rejects_unapproved_cloud_model(self):
+        """Ensure agent configuration cannot bypass cloud approval."""
+
+        cloud_model = ModelConfiguration(
+            model_id="cloud-model",
+            provider_id="ollama",
+            model_name="cloud-model-v1",
+            is_local=False,
+            requires_approval=True,
+            capabilities=("text-generation",),
+        )
+        self.registry.register(cloud_model)
+
+        configuration = AgentModelConfiguration(
+            preferred_model_id="cloud-model",
+            selection_strategy="manual",
+            fallback_enabled=False,
+        )
+
+        with self.assertRaisesRegex(ValueError, "No eligible model"):
+            self.router.generate_with_configuration(
+                "Generate content",
+                configuration,
+            )
+
+        self.assertEqual(self.provider.received_prompts, [])
+        self.assertIsNone(self.router.last_selected_model_id)
+
+
+    def test_agent_configuration_rejects_legacy_provider_without_model_support(self):
+        """Ensure explicit model selection requires model-aware providers."""
+
+        configuration = AgentModelConfiguration(
+            preferred_model_id="local-qwen",
+            selection_strategy="preferred",
+            fallback_enabled=False,
+        )
+
+        with self.assertRaisesRegex(TypeError, "model-aware"):
+            self.router.generate_with_configuration(
+                "Generate content",
+                configuration,
+            )
+
+        self.assertEqual(
+            self.provider.received_prompts,
+            [],
+        )
+        self.assertIsNone(self.router.last_selected_model_id)
+
+
+    def test_agent_configuration_does_not_mutate_global_router_settings(self):
+        """Ensure agent requests do not mutate shared router configuration."""
+
+        class ModelAwareProvider(FakeProvider):
+            def __init__(self):
+                super().__init__()
+                self.received_models = []
+
+            def generate_with_model(
+                self,
+                prompt,
+                model_name,
+                max_output_tokens=None,
+            ):
+                self.received_models.append(
+                    (model_name, max_output_tokens)
+                )
+                return self.response
+
+        provider = ModelAwareProvider()
+
+        router = ModelRouter(
+            registry=self.registry,
+            selection_policy=self.selection_policy,
+            health_checker=self.health_checker,
+            usage_tracker=self.usage_tracker,
+            providers={"ollama": provider},
+            max_output_tokens=512,
+        )
+
+        original_settings = (
+            router._preferred_model_id,
+            router._approved_model_ids,
+            router._required_capabilities,
+            router._max_output_tokens,
+        )
+
+        configuration = AgentModelConfiguration(
+            preferred_model_id="local-qwen",
+            selection_strategy="preferred",
+            max_output_tokens=256,
+            fallback_enabled=False,
+        )
+
+        router.generate_with_configuration(
+            "First agent request",
+            configuration,
+        )
+
+        router.generate("Legacy request")
+
+        self.assertEqual(
+            provider.received_models,
+            [
+                ("qwen2.5:0.5b", 256),
+            ],
+        )
+        self.assertEqual(
+            provider.received_prompts,
+            ["Legacy request"],
+        )
+        self.assertEqual(
+            (
+                router._preferred_model_id,
+                router._approved_model_ids,
+                router._required_capabilities,
+                router._max_output_tokens,
+            ),
+            original_settings,
+        )
+
+
+    def test_agent_output_token_limit_is_used_for_budget_check(self):
+        """Ensure agent output limits are enforced by the budget manager."""
+
+        class ModelAwareProvider(FakeProvider):
+            def __init__(self):
+                super().__init__()
+                self.received_token_limits = []
+
+            def generate_with_model(
+                self,
+                prompt,
+                model_name,
+                max_output_tokens=None,
+            ):
+                self.received_token_limits.append(max_output_tokens)
+                return self.response
+
+        provider = ModelAwareProvider()
+
+        budget_manager = ModelBudgetManager(
+            usage_tracker=self.usage_tracker,
+            budget_limits={"local-qwen": 1.0},
+        )
+
+        original_check_request = budget_manager.check_request
+        budget_manager.check_request = Mock(
+            wraps=original_check_request
+        )
+
+        router = ModelRouter(
+            registry=self.registry,
+            selection_policy=self.selection_policy,
+            health_checker=self.health_checker,
+            usage_tracker=self.usage_tracker,
+            providers={"ollama": provider},
+            budget_manager=budget_manager,
+            max_output_tokens=512,
+        )
+
+        configuration = AgentModelConfiguration(
+            preferred_model_id="local-qwen",
+            selection_strategy="preferred",
+            max_output_tokens=256,
+            fallback_enabled=False,
+        )
+
+        prompt = "Generate content"
+
+        response = router.generate_with_configuration(
+            prompt,
+            configuration,
+        )
+
+        self.assertEqual(response, "Generated response")
+        budget_manager.check_request.assert_called_once_with(
+            configuration=self.local_model,
+            prompt=prompt,
+            max_output_tokens=256,
+        )
+        self.assertEqual(
+            provider.received_token_limits,
+            [256],
+        )
+
+    def test_default_agent_token_limit_preserves_router_budget(self):
+        """Use the router budget while leaving provider token limit unspecified."""
+
+        class ModelAwareProvider(FakeProvider):
+            def __init__(self):
+                super().__init__()
+                self.received_token_limits = []
+
+            def generate_with_model(
+                self,
+                prompt,
+                model_name,
+                max_output_tokens=None,
+            ):
+                self.received_token_limits.append(max_output_tokens)
+                return self.response
+
+        provider = ModelAwareProvider()
+        budget_manager = ModelBudgetManager(
+            usage_tracker=self.usage_tracker,
+            budget_limits={"local-qwen": 1.0},
+        )
+
+        original_check_request = budget_manager.check_request
+        budget_manager.check_request = Mock(
+            wraps=original_check_request
+        )
+
+        router = ModelRouter(
+            registry=self.registry,
+            selection_policy=self.selection_policy,
+            health_checker=self.health_checker,
+            usage_tracker=self.usage_tracker,
+            providers={"ollama": provider},
+            budget_manager=budget_manager,
+            max_output_tokens=512,
+        )
+
+        configuration = AgentModelConfiguration(
+            preferred_model_id="local-qwen",
+            selection_strategy="preferred",
+            fallback_enabled=False,
+        )
+
+        response = router.generate_with_configuration(
+            "Generate content",
+            configuration,
+        )
+
+        self.assertEqual(response, "Generated response")
+        budget_manager.check_request.assert_called_once_with(
+            configuration=self.local_model,
+            prompt="Generate content",
+            max_output_tokens=512,
+        )
+        self.assertEqual(
+            provider.received_token_limits,
+            [None],
+        )
+
+    def test_agent_configuration_cannot_bypass_exceeded_budget(self):
+        """Ensure agent requests respect model budget restrictions."""
+
+        class ModelAwareProvider(FakeProvider):
+            def __init__(self):
+                super().__init__()
+                self.generation_calls = 0
+
+            def generate_with_model(
+                self,
+                prompt,
+                model_name,
+                max_output_tokens=None,
+            ):
+                self.generation_calls += 1
+                return self.response
+
+        provider = ModelAwareProvider()
+
+        budget_manager = ModelBudgetManager(
+            usage_tracker=self.usage_tracker,
+            budget_limits={"local-qwen": 0.0},
+        )
+
+        router = ModelRouter(
+            registry=self.registry,
+            selection_policy=self.selection_policy,
+            health_checker=self.health_checker,
+            usage_tracker=self.usage_tracker,
+            providers={"ollama": provider},
+            budget_manager=budget_manager,
+        )
+
+        configuration = AgentModelConfiguration(
+            preferred_model_id="local-qwen",
+            selection_strategy="manual",
+            fallback_enabled=False,
+        )
+
+        with self.assertRaises(BudgetExceededError):
+            router.generate_with_configuration(
+                "Generate content",
+                configuration,
+            )
+
+        self.assertEqual(provider.generation_calls, 0)
+        self.assertIsNone(router.last_selected_model_id)
+        self.assertEqual(
+            self.usage_tracker.get_usage("local-qwen")["request_count"],
+            0,
+        )
+
+
+    def test_agent_required_capabilities_filter_model_selection(self):
+        """Ensure agent capabilities filter eligible models."""
+
+        class ModelAwareProvider(FakeProvider):
+            def __init__(self):
+                super().__init__()
+                self.received_models = []
+
+            def generate_with_model(
+                self,
+                prompt,
+                model_name,
+                max_output_tokens=None,
+            ):
+                self.received_models.append(model_name)
+                return self.response
+
+        image_model = ModelConfiguration(
+            model_id="local-image",
+            provider_id="ollama",
+            model_name="image-model",
+            is_local=True,
+            capabilities=("text-generation", "image-generation"),
+        )
+        self.registry.register(image_model)
+
+        provider = ModelAwareProvider()
+
+        router = ModelRouter(
+            registry=self.registry,
+            selection_policy=self.selection_policy,
+            health_checker=self.health_checker,
+            usage_tracker=self.usage_tracker,
+            providers={"ollama": provider},
+            required_capabilities=("text-generation",),
+        )
+
+        configuration = AgentModelConfiguration(
+            selection_strategy="auto",
+            required_capabilities=("image-generation",),
+        )
+
+        response = router.generate_with_configuration(
+            "Generate an image prompt",
+            configuration,
+        )
+
+        self.assertEqual(response, "Generated response")
+        self.assertEqual(
+            provider.received_models,
+            ["image-model"],
+        )
+        self.assertEqual(
+            router.last_selected_model_id,
+            "local-image",
+        )
+        self.assertEqual(
+            router._required_capabilities,
+            ("text-generation",),
+        )
 
 if __name__ == "__main__":
     unittest.main()

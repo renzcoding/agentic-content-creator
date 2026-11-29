@@ -7,6 +7,7 @@ from app.agents.product_manager import ProductManagerAgent
 from app.memory.base_memory import BaseMemory
 from app.memory.conversation_memory import ConversationMemory
 from app.services.llm.base_provider import BaseLLMProvider
+from app.services.llm.agent_model_configuration import AgentModelConfiguration
 from app.services.llm.ollama_provider import OllamaProvider
 
 
@@ -27,6 +28,96 @@ class TestProductManagerAgent(unittest.TestCase):
             provider=self.provider,
             memory=self.memory,
         )
+
+    def test_model_configuration_defaults_to_none(self):
+        """Verify model configuration defaults to None."""
+        self.assertIsNone(self.agent.model_configuration)
+
+    def test_accepts_agent_model_configuration(self):
+        """Verify model configuration is passed to BaseAgent."""
+        configuration = AgentModelConfiguration(
+            preferred_model_id="ollama_qwen",
+            selection_strategy="preferred",
+        )
+        agent = ProductManagerAgent(
+            provider=self.provider,
+            model_configuration=configuration,
+        )
+
+        self.assertIs(agent.model_configuration, configuration)
+
+    def test_rejects_invalid_model_configuration(self):
+        """Verify invalid model configuration types are rejected."""
+        with self.assertRaisesRegex(TypeError, "AgentModelConfiguration"):
+            ProductManagerAgent(
+                provider=self.provider,
+                model_configuration=object(),
+            )
+
+    def test_uses_model_configuration_during_generation(self):
+        """Verify agent configuration reaches the model-aware provider."""
+
+        class ModelAwareProvider(BaseLLMProvider):
+            def __init__(self):
+                self.received_configuration = None
+                self.received_prompt = None
+
+            def generate(self, prompt):
+                raise AssertionError(
+                    "Legacy generation must not be used."
+                )
+
+            def generate_with_configuration(
+                self,
+                prompt,
+                configuration,
+            ):
+                self.received_prompt = prompt
+                self.received_configuration = configuration
+                return "Generated response"
+
+        configuration = AgentModelConfiguration(
+            preferred_model_id="local-qwen",
+            selection_strategy="preferred",
+        )
+        provider = ModelAwareProvider()
+
+        agent = ProductManagerAgent(
+            provider=provider,
+            model_configuration=configuration,
+        )
+
+        result = agent.run("Build a content dashboard")
+
+        self.assertEqual(result, "Generated response")
+        self.assertIs(
+            provider.received_configuration,
+            configuration,
+        )
+        self.assertIn(
+            "Build a content dashboard",
+            provider.received_prompt,
+        )
+
+    def test_rejects_model_configuration_without_provider_support(self):
+        """Reject configured generation when provider lacks model support."""
+
+        configuration = AgentModelConfiguration(
+            preferred_model_id="local-qwen",
+            selection_strategy="preferred",
+        )
+        agent = ProductManagerAgent(
+            provider=self.provider,
+            model_configuration=configuration,
+        )
+
+        with self.assertRaisesRegex(
+            TypeError,
+            "generate_with_configuration",
+        ):
+            agent.run("Build a content dashboard")
+
+        self.provider.generate.assert_not_called()
 
     def test_generates_product_requirements(self):
         """Verify that the agent returns provider-generated requirements."""
