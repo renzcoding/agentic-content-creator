@@ -158,6 +158,12 @@ class AgentLifecycleManager:
                 "Agent Division metadata does not match Division membership."
             )
 
+        if self.organization_hierarchy_manager is not None:
+            self.organization_hierarchy_manager.validate_agent_division_change(
+                agent.agent_id,
+                None,
+            )
+
         division.remove_agent(agent.agent_id)
 
         try:
@@ -217,6 +223,12 @@ class AgentLifecycleManager:
 
         if target_division.has_agent(agent.agent_id):
             raise ValueError("Agent already belongs to the target Division.")
+
+        if self.organization_hierarchy_manager is not None:
+            self.organization_hierarchy_manager.validate_agent_division_change(
+                agent.agent_id,
+                target_division.division_id,
+            )
 
         source_division.remove_agent(agent.agent_id)
 
@@ -529,6 +541,9 @@ class AgentLifecycleManager:
                     break
 
                 current_id = current_agent.manager_agent_id
+
+        if self.organization_hierarchy_manager is not None:
+            self.organization_hierarchy_manager.validate_hierarchy()
 
     def register_agent(self, agent: BaseAgent) -> None:
         """Register an Agent and synchronize its initial organization."""

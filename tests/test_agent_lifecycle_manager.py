@@ -842,6 +842,143 @@ class TestAgentLifecycleManager(unittest.TestCase):
             self.manager.validate_organization()
 
 
+    def _create_hierarchy_lifecycle(self):
+        organization_registry = OrganizationRegistry()
+        organization = BaseOrganization(name="Test Organization")
+        organization_registry.register(organization)
+
+        department_registry = DepartmentRegistry(
+            organization_registry,
+            self.division_registry,
+        )
+        department = BaseDepartment(
+            organization_id=organization.organization_id,
+            name="Engineering",
+        )
+        department_registry.register(department)
+        department_registry.assign_division(
+            department.department_id,
+            self.division.division_id,
+        )
+
+        hierarchy_manager = OrganizationHierarchyManager(
+            organization_registry,
+            department_registry,
+            self.division_registry,
+            self.agent_registry,
+        )
+        lifecycle_manager = AgentLifecycleManager(
+            agent_registry=self.agent_registry,
+            division_registry=self.division_registry,
+            organization_hierarchy_manager=hierarchy_manager,
+        )
+
+        return department_registry, department, hierarchy_manager, lifecycle_manager
+
+    def test_rejects_removing_department_head_from_assigned_division(self):
+        _, department, hierarchy, lifecycle = (
+            self._create_hierarchy_lifecycle()
+        )
+        agent = StubAgent(
+            "Department Head",
+            "Engineering Management",
+            division_id=self.division.division_id,
+        )
+        lifecycle.register_agent(agent)
+        hierarchy.set_department_head(
+            department.department_id,
+            agent.agent_id,
+        )
+
+        with self.assertRaisesRegex(ValueError, "Department Head must remain"):
+            lifecycle.remove_agent_from_division(
+                agent.agent_id,
+                self.division.division_id,
+            )
+
+        self.assertTrue(self.division.has_agent(agent.agent_id))
+        self.assertEqual(agent.division_id, self.division.division_id)
+
+    def test_rejects_reassigning_department_head_outside_assigned_divisions(self):
+        department_registry, department, hierarchy, lifecycle = (
+            self._create_hierarchy_lifecycle()
+        )
+        agent = StubAgent(
+            "Department Head",
+            "Engineering Management",
+            division_id=self.division.division_id,
+        )
+        lifecycle.register_agent(agent)
+        hierarchy.set_department_head(
+            department.department_id,
+            agent.agent_id,
+        )
+
+        target = BaseDivision(
+            division_id="business_operations",
+            name="Business Operations",
+        )
+        self.division_registry.register(target)
+
+        other_department = BaseDepartment(
+            organization_id=department.organization_id,
+            name="Business Operations",
+        )
+        department_registry.register(other_department)
+        department_registry.assign_division(
+            other_department.department_id,
+            target.division_id,
+        )
+
+        with self.assertRaisesRegex(ValueError, "Department Head must remain"):
+            lifecycle.reassign_agent(agent.agent_id, target.division_id)
+
+        self.assertTrue(self.division.has_agent(agent.agent_id))
+        self.assertFalse(target.has_agent(agent.agent_id))
+        self.assertEqual(agent.division_id, self.division.division_id)
+
+    def test_allows_department_head_reassignment_within_assigned_divisions(self):
+        department_registry, department, hierarchy, lifecycle = (
+            self._create_hierarchy_lifecycle()
+        )
+        target = BaseDivision(
+            division_id="engineering_platform",
+            name="Engineering Platform",
+        )
+        self.division_registry.register(target)
+        department_registry.assign_division(
+            department.department_id,
+            target.division_id,
+        )
+
+        agent = StubAgent(
+            "Department Head",
+            "Engineering Management",
+            division_id=self.division.division_id,
+        )
+        lifecycle.register_agent(agent)
+        hierarchy.set_department_head(
+            department.department_id,
+            agent.agent_id,
+        )
+
+        lifecycle.reassign_agent(agent.agent_id, target.division_id)
+
+        self.assertFalse(self.division.has_agent(agent.agent_id))
+        self.assertTrue(target.has_agent(agent.agent_id))
+        self.assertEqual(agent.division_id, target.division_id)
+        hierarchy.validate_hierarchy()
+
+    def test_validate_organization_includes_hierarchy_validation(self):
+        _, department, hierarchy, lifecycle = (
+            self._create_hierarchy_lifecycle()
+        )
+        unknown_agent = StubAgent("Unknown Head", "Management")
+        department._set_department_head_agent_id(unknown_agent.agent_id)
+
+        with self.assertRaisesRegex(ValueError, "unknown Department Head"):
+            lifecycle.validate_organization()
+
     def test_rejects_different_division_registry_from_hierarchy_manager(self):
         organization_registry = OrganizationRegistry()
         department_registry = DepartmentRegistry(

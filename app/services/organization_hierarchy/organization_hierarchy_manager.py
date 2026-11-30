@@ -160,6 +160,26 @@ class OrganizationHierarchyManager:
                     "Department Head outside its assigned Divisions."
                 )
 
+    def validate_agent_division_change(
+        self,
+        agent_id: str,
+        target_division_id: str | None,
+    ) -> None:
+        """Ensure Department Heads remain in an assigned Department Division."""
+        for department in self.department_registry.list_departments():
+            if department.department_head_agent_id != agent_id:
+                continue
+
+            assigned_division_ids = self.department_registry.list_divisions(
+                department.department_id
+            )
+
+            if target_division_id not in assigned_division_ids:
+                raise ValueError(
+                    "Department Head must remain in a Division "
+                    "assigned to its Department."
+                )
+
     def validate_agent_unregistration(self, agent_id: str) -> None:
         """Prevent unregistering Agents with active leadership assignments."""
         for organization in self.organization_registry.list_organizations():
