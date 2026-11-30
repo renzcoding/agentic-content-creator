@@ -57,6 +57,50 @@ class TestDivisionRegistry(unittest.TestCase):
             [self.division, self.second_division],
         )
 
+    def test_unregisters_empty_division(self):
+        self.registry.register(self.division)
+
+        result = self.registry.unregister("engineering_technology")
+
+        self.assertIs(result, self.division)
+        self.assertIsNone(
+            self.registry.get("engineering_technology")
+        )
+
+    def test_returns_none_when_unregistering_unknown_division(self):
+        result = self.registry.unregister("unknown_division")
+
+        self.assertIsNone(result)
+
+    def test_rejects_unregistering_division_with_agents(self):
+        agent_id = create_agent_id()
+        self.division.assign_agent(agent_id)
+        self.registry.register(self.division)
+
+        with self.assertRaisesRegex(ValueError, "registered Agents"):
+            self.registry.unregister("engineering_technology")
+
+        self.assertIs(
+            self.registry.get("engineering_technology"),
+            self.division,
+        )
+
+    def test_rejects_unregistering_division_with_head(self):
+        agent_id = create_agent_id()
+        self.division.assign_agent(agent_id)
+        self.division.set_division_head(agent_id)
+        self.registry.register(self.division)
+
+        with self.assertRaisesRegex(ValueError, "registered Agents"):
+            self.registry.unregister("engineering_technology")
+
+    def test_validates_division_id_when_unregistering(self):
+        with self.assertRaises(TypeError):
+            self.registry.unregister(None)
+
+        with self.assertRaises(ValueError):
+            self.registry.unregister(" ")
+
     def test_validates_agent_membership_references(self):
         agent_id = create_agent_id()
         self.division.assign_agent(agent_id)

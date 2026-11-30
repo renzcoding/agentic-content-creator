@@ -7,6 +7,25 @@ class DivisionRegistry:
     def __init__(self) -> None:
         """Initialize an empty Division registry."""
         self._divisions: dict[str, BaseDivision] = {}
+        self._department_registries: list[object] = []
+
+    def register_department_registry(self, registry: object) -> None:
+        """Register a Department registry for ownership checks."""
+        if not callable(getattr(registry, "is_division_assigned", None)):
+            raise TypeError(
+                "Department registry must provide is_division_assigned()."
+            )
+
+        if registry not in self._department_registries:
+            self._department_registries.append(registry)
+
+    def is_division_assigned(self, division_id: str) -> bool:
+        """Check whether a Division belongs to a Department."""
+        normalized_id = self._validate_division_id(division_id)
+        return any(
+            registry.is_division_assigned(normalized_id)
+            for registry in self._department_registries
+        )
 
     def register(self, division: BaseDivision) -> None:
         """Register a Division and reject duplicate identifiers."""
@@ -38,6 +57,31 @@ class DivisionRegistry:
     def list_divisions(self) -> list[BaseDivision]:
         """Return registered Divisions in registration order."""
         return list(self._divisions.values())
+
+    def unregister(self, division_id: str) -> BaseDivision | None:
+        """Unregister an empty Division without removing its Agents."""
+        normalized_id = self._validate_division_id(division_id)
+        division = self._divisions.get(normalized_id)
+
+        if division is None:
+            return None
+
+        if division.agent_ids:
+            raise ValueError(
+                "Division still has registered Agents."
+            )
+
+        if self.is_division_assigned(normalized_id):
+            raise ValueError(
+                "Division is still assigned to a Department."
+            )
+
+        if division.division_head_agent_id is not None:
+            raise ValueError(
+                "Division still has an assigned Division Head."
+            )
+
+        return self._divisions.pop(normalized_id)
 
     def validate_agent_references(self, agent_ids: set[str]) -> None:
         """Ensure all Division members and heads reference known Agents."""
