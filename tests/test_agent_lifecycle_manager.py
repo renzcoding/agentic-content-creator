@@ -3,6 +3,11 @@ from unittest.mock import Mock
 
 from app.agents.base_agent import BaseAgent
 from app.core.agent_registry import AgentRegistry
+from app.departments.base_department import BaseDepartment
+from app.departments.department_registry import DepartmentRegistry
+from app.organizations.base_organization import BaseOrganization
+from app.organizations.organization_registry import OrganizationRegistry
+from app.services.organization_hierarchy import OrganizationHierarchyManager
 from app.divisions.base_division import BaseDivision
 from app.divisions.division_registry import DivisionRegistry
 from app.services.agent_configuration import AgentConfigurationManager
@@ -835,6 +840,108 @@ class TestAgentLifecycleManager(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "multiple Divisions"):
             self.manager.validate_organization()
+
+
+    def test_rejects_different_division_registry_from_hierarchy_manager(self):
+        organization_registry = OrganizationRegistry()
+        department_registry = DepartmentRegistry(
+            organization_registry,
+            self.division_registry,
+        )
+        hierarchy_manager = OrganizationHierarchyManager(
+            organization_registry,
+            department_registry,
+            self.division_registry,
+            self.agent_registry,
+        )
+
+        with self.assertRaisesRegex(ValueError, "same Division registry"):
+            AgentLifecycleManager(
+                agent_registry=self.agent_registry,
+                division_registry=DivisionRegistry(),
+                organization_hierarchy_manager=hierarchy_manager,
+            )
+
+    def test_rejects_unregistering_organization_ceo(self):
+        organization_registry = OrganizationRegistry()
+        department_registry = DepartmentRegistry(
+            organization_registry,
+            self.division_registry,
+        )
+        organization = BaseOrganization(name="Test Organization")
+        organization_registry.register(organization)
+
+        hierarchy_manager = OrganizationHierarchyManager(
+            organization_registry,
+            department_registry,
+            self.division_registry,
+            self.agent_registry,
+        )
+        lifecycle_manager = AgentLifecycleManager(
+            agent_registry=self.agent_registry,
+            division_registry=self.division_registry,
+            organization_hierarchy_manager=hierarchy_manager,
+        )
+
+        agent = StubAgent("CEO", "Executive")
+        lifecycle_manager.register_agent(agent)
+        hierarchy_manager.set_ceo(
+            organization.organization_id,
+            agent.agent_id,
+        )
+
+        with self.assertRaisesRegex(ValueError, "Organization CEO"):
+            lifecycle_manager.unregister_agent(agent.agent_id)
+
+        self.assertIs(self.agent_registry.get(agent.agent_id), agent)
+
+    def test_rejects_unregistering_department_head(self):
+        organization_registry = OrganizationRegistry()
+        department_registry = DepartmentRegistry(
+            organization_registry,
+            self.division_registry,
+        )
+        organization = BaseOrganization(name="Test Organization")
+        organization_registry.register(organization)
+
+        department = BaseDepartment(
+            organization_id=organization.organization_id,
+            name="Engineering",
+        )
+        department_registry.register(department)
+        department_registry.assign_division(
+            department.department_id,
+            self.division.division_id,
+        )
+
+        hierarchy_manager = OrganizationHierarchyManager(
+            organization_registry,
+            department_registry,
+            self.division_registry,
+            self.agent_registry,
+        )
+        lifecycle_manager = AgentLifecycleManager(
+            agent_registry=self.agent_registry,
+            division_registry=self.division_registry,
+            organization_hierarchy_manager=hierarchy_manager,
+        )
+
+        agent = StubAgent(
+            "Department Head",
+            "Engineering Management",
+            division_id=self.division.division_id,
+        )
+        lifecycle_manager.register_agent(agent)
+        hierarchy_manager.set_department_head(
+            department.department_id,
+            agent.agent_id,
+        )
+
+        with self.assertRaisesRegex(ValueError, "Department Head"):
+            lifecycle_manager.unregister_agent(agent.agent_id)
+
+        self.assertIs(self.agent_registry.get(agent.agent_id), agent)
+        self.assertTrue(self.division.has_agent(agent.agent_id))
 
 
 if __name__ == "__main__":

@@ -30,6 +30,11 @@ class DepartmentRegistry:
         if division_registry is not None:
             self.register_division_registry(division_registry)
 
+    @property
+    def division_registry(self) -> DivisionRegistry | None:
+        """Return the connected DivisionRegistry, if configured."""
+        return self._division_registry
+
     def register_division_registry(
         self,
         registry: DivisionRegistry,

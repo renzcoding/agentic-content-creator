@@ -4,6 +4,9 @@ from app.divisions.division_registry import DivisionRegistry
 from app.services.agent_configuration.agent_configuration_manager import (
     AgentConfigurationManager,
 )
+from app.services.organization_hierarchy.organization_hierarchy_manager import (
+    OrganizationHierarchyManager,
+)
 
 
 class AgentLifecycleManager:
@@ -14,6 +17,7 @@ class AgentLifecycleManager:
         agent_registry: AgentRegistry | None = None,
         division_registry: DivisionRegistry | None = None,
         configuration_manager: AgentConfigurationManager | None = None,
+        organization_hierarchy_manager: OrganizationHierarchyManager | None = None,
     ) -> None:
         """Initialize lifecycle coordination with shared registries."""
         if agent_registry is not None and not isinstance(
@@ -37,6 +41,15 @@ class AgentLifecycleManager:
             raise TypeError(
                 "Configuration manager must be an "
                 "AgentConfigurationManager instance."
+            )
+
+        if organization_hierarchy_manager is not None and not isinstance(
+            organization_hierarchy_manager,
+            OrganizationHierarchyManager,
+        ):
+            raise TypeError(
+                "Organization hierarchy manager must be an "
+                "OrganizationHierarchyManager instance."
             )
 
         if (
@@ -65,6 +78,27 @@ class AgentLifecycleManager:
         )
         self.configuration_manager = configuration_manager
 
+        if (
+            organization_hierarchy_manager is not None
+            and organization_hierarchy_manager.agent_registry
+            is not self.agent_registry
+        ):
+            raise ValueError(
+                "Lifecycle and hierarchy managers must share "
+                "the same Agent registry."
+            )
+
+        if (
+            organization_hierarchy_manager is not None
+            and organization_hierarchy_manager.division_registry
+            is not self.division_registry
+        ):
+            raise ValueError(
+                "Lifecycle and hierarchy managers must share "
+                "the same Division registry."
+            )
+
+        self.organization_hierarchy_manager = organization_hierarchy_manager
 
     def assign_agent_to_division(
         self,
@@ -282,6 +316,11 @@ class AgentLifecycleManager:
         agent = self.agent_registry.get(agent_id)
         if agent is None:
             raise ValueError(f"Agent '{agent_id}' is not registered.")
+
+        if self.organization_hierarchy_manager is not None:
+            self.organization_hierarchy_manager.validate_agent_unregistration(
+                agent.agent_id
+            )
 
         direct_reports = [
             item

@@ -73,3 +73,10 @@ class BaseOrganization:
     def ceo_agent_id(self) -> str | None:
         """Return the optional CEO Agent identifier."""
         return self._ceo_agent_id
+
+    def _set_ceo_agent_id(self, agent_id: str | None) -> None:
+        """Update the CEO reference after external validation."""
+        if agent_id is not None:
+            agent_id = self._validate_uuid(agent_id, "CEO Agent ID")
+
+        self._ceo_agent_id = agent_id
