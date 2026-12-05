@@ -5,6 +5,7 @@ from app.tasks.business_task import BusinessTask
 from app.tasks.task_execution_result import TaskExecutionResult
 from app.tasks.task_execution_status import TaskExecutionStatus
 from app.tasks.task_plan import TaskPlan
+from app.tasks.task_registry import TaskRegistry
 from app.tasks.task_router import TaskRouter
 from app.tasks.task_status import TaskStatus
 
@@ -16,16 +17,44 @@ class TaskExecutionCoordinator:
         self,
         task_router: TaskRouter,
         agent_registry: AgentRegistry,
+        task_registry: TaskRegistry | None = None,
     ) -> None:
-        """Initialize the coordinator with routing and Agent dependencies."""
+        """Initialize the coordinator with routing and registry dependencies."""
         if not isinstance(task_router, TaskRouter):
             raise TypeError("Task router must be a TaskRouter instance.")
 
         if not isinstance(agent_registry, AgentRegistry):
             raise TypeError("Agent registry must be an AgentRegistry instance.")
 
+        if task_registry is not None and not isinstance(
+            task_registry,
+            TaskRegistry,
+        ):
+            raise TypeError("Task registry must be a TaskRegistry instance.")
+
         self._task_router = task_router
         self._agent_registry = agent_registry
+        self._task_registry = task_registry
+
+    def execute_registered(
+        self,
+        task_id: str,
+        plan: TaskPlan,
+    ) -> TaskExecutionResult:
+        """Retrieve a registered task and execute it using the supplied plan."""
+        if self._task_registry is None:
+            raise RuntimeError(
+                "A TaskRegistry dependency is required for registered execution."
+            )
+
+        task = self._task_registry.get(task_id)
+
+        if task is None:
+            raise LookupError(
+                f"Task '{task_id}' is not registered."
+            )
+
+        return self.execute(task, plan)
 
     def execute(
         self,
