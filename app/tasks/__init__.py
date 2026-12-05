@@ -9,6 +9,7 @@ from app.tasks.business_task import BusinessTask
 from app.tasks.task_plan import TaskPlan, TaskPlanCandidate
 from app.tasks.task_planner import TaskPlanner
 from app.tasks.task_registry import TaskRegistry
+from app.tasks.task_execution_coordinator import TaskExecutionCoordinator
 from app.tasks.task_execution_result import TaskExecutionResult
 from app.tasks.task_execution_status import TaskExecutionStatus
 from app.tasks.task_route import TaskRoute
@@ -21,6 +22,7 @@ __all__ = [
     "AgentCapabilityAssignmentRegistry",
     "BusinessTask",
     "TaskRegistry",
+    "TaskExecutionCoordinator",
     "TaskExecutionResult",
     "TaskExecutionStatus",
     "TaskPlan",
