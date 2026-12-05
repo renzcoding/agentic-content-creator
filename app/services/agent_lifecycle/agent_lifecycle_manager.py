@@ -1,6 +1,9 @@
 from app.agents.base_agent import BaseAgent
 from app.core.agent_registry import AgentRegistry
 from app.divisions.division_registry import DivisionRegistry
+from app.tasks.agent_capability_assignment_registry import (
+    AgentCapabilityAssignmentRegistry,
+)
 from app.services.agent_configuration.agent_configuration_manager import (
     AgentConfigurationManager,
 )
@@ -18,6 +21,7 @@ class AgentLifecycleManager:
         division_registry: DivisionRegistry | None = None,
         configuration_manager: AgentConfigurationManager | None = None,
         organization_hierarchy_manager: OrganizationHierarchyManager | None = None,
+        capability_assignment_registry: AgentCapabilityAssignmentRegistry | None = None,
     ) -> None:
         """Initialize lifecycle coordination with shared registries."""
         if agent_registry is not None and not isinstance(
@@ -41,6 +45,15 @@ class AgentLifecycleManager:
             raise TypeError(
                 "Configuration manager must be an "
                 "AgentConfigurationManager instance."
+            )
+
+        if capability_assignment_registry is not None and not isinstance(
+            capability_assignment_registry,
+            AgentCapabilityAssignmentRegistry,
+        ):
+            raise TypeError(
+                "Capability assignment registry must be an "
+                "AgentCapabilityAssignmentRegistry instance."
             )
 
         if organization_hierarchy_manager is not None and not isinstance(
@@ -77,6 +90,17 @@ class AgentLifecycleManager:
             else DivisionRegistry()
         )
         self.configuration_manager = configuration_manager
+        self.capability_assignment_registry = capability_assignment_registry
+
+        if (
+            capability_assignment_registry is not None
+            and capability_assignment_registry.agent_registry
+            is not self.agent_registry
+        ):
+            raise ValueError(
+                "Lifecycle and capability assignment registries must "
+                "share the same Agent registry."
+            )
 
         if (
             organization_hierarchy_manager is not None
@@ -379,6 +403,13 @@ class AgentLifecycleManager:
 
         configuration = None
         configuration_was_registered = False
+        capability_ids = (
+            self.capability_assignment_registry.get_capability_ids(
+                agent.agent_id
+            )
+            if self.capability_assignment_registry is not None
+            else []
+        )
 
         if self.configuration_manager is not None:
             configuration_registry = (
@@ -409,6 +440,11 @@ class AgentLifecycleManager:
                     "Agent registry did not return the expected Agent."
                 )
 
+            if self.capability_assignment_registry is not None:
+                self.capability_assignment_registry.unassign_all_for_agent(
+                    agent.agent_id
+                )
+
         except Exception as error:
             try:
                 if self.agent_registry.get(agent.agent_id) is None:
@@ -430,6 +466,26 @@ class AgentLifecycleManager:
                             agent.agent_id,
                             configuration,
                         )
+
+                if self.capability_assignment_registry is not None:
+                    current_capability_ids = (
+                        self.capability_assignment_registry.get_capability_ids(
+                            agent.agent_id
+                        )
+                    )
+
+                    if current_capability_ids != capability_ids:
+                        for capability_id in current_capability_ids:
+                            self.capability_assignment_registry.unassign(
+                                agent.agent_id,
+                                capability_id,
+                            )
+
+                        for capability_id in capability_ids:
+                            self.capability_assignment_registry.assign(
+                                agent.agent_id,
+                                capability_id,
+                            )
 
                 if source_division is not None:
                     if not source_division.has_agent(agent.agent_id):

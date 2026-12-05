@@ -13,6 +13,11 @@ from app.divisions.division_registry import DivisionRegistry
 from app.services.agent_configuration import AgentConfigurationManager
 from app.services.agent_lifecycle import AgentLifecycleManager
 from app.services.llm.agent_model_configuration import AgentModelConfiguration
+from app.tasks.agent_capability import AgentCapability
+from app.tasks.agent_capability_assignment_registry import (
+    AgentCapabilityAssignmentRegistry,
+)
+from app.tasks.agent_capability_registry import AgentCapabilityRegistry
 
 
 class StubAgent(BaseAgent):
@@ -67,6 +72,144 @@ class TestAgentLifecycleManager(unittest.TestCase):
             AgentLifecycleManager(
                 agent_registry=AgentRegistry(),
                 configuration_manager=configuration_manager,
+            )
+
+    def test_rejects_invalid_capability_assignment_registry(self):
+        with self.assertRaises(TypeError):
+            AgentLifecycleManager(
+                agent_registry=self.agent_registry,
+                capability_assignment_registry=object(),
+            )
+
+    def test_rejects_capability_assignment_registry_with_different_agent_registry(self):
+        capability_registry = AgentCapabilityRegistry()
+        assignment_registry = AgentCapabilityAssignmentRegistry(
+            AgentRegistry(),
+            capability_registry,
+        )
+
+        with self.assertRaisesRegex(ValueError, "same Agent registry"):
+            AgentLifecycleManager(
+                agent_registry=self.agent_registry,
+                capability_assignment_registry=assignment_registry,
+            )
+
+    def test_unregisters_agent_and_cleans_up_capability_assignments(self):
+        capability_registry = AgentCapabilityRegistry()
+        first_capability = AgentCapability("Content Writing")
+        second_capability = AgentCapability("Content Research")
+
+        capability_registry.register(first_capability)
+        capability_registry.register(second_capability)
+
+        assignment_registry = AgentCapabilityAssignmentRegistry(
+            self.agent_registry,
+            capability_registry,
+        )
+        manager = AgentLifecycleManager(
+            agent_registry=self.agent_registry,
+            division_registry=self.division_registry,
+            capability_assignment_registry=assignment_registry,
+        )
+
+        agent = StubAgent("Writer", "Content creation")
+        manager.register_agent(agent)
+
+        assignment_registry.assign(
+            agent.agent_id,
+            first_capability.capability_id,
+        )
+        assignment_registry.assign(
+            agent.agent_id,
+            second_capability.capability_id,
+        )
+
+        manager.unregister_agent(agent.agent_id)
+
+        self.assertIsNone(self.agent_registry.get(agent.agent_id))
+        self.assertEqual(
+            assignment_registry.get_capability_ids(agent.agent_id),
+            [],
+        )
+        self.assertEqual(
+            assignment_registry.get_agent_ids(first_capability.capability_id),
+            [],
+        )
+        self.assertEqual(
+            assignment_registry.get_agent_ids(second_capability.capability_id),
+            [],
+        )
+
+    def test_restores_capability_assignments_when_cleanup_fails_partially(self):
+        capability_registry = AgentCapabilityRegistry()
+        capabilities = [
+            AgentCapability("Content Writing"),
+            AgentCapability("Content Research"),
+            AgentCapability("Content Editing"),
+        ]
+
+        for capability in capabilities:
+            capability_registry.register(capability)
+
+        assignment_registry = AgentCapabilityAssignmentRegistry(
+            self.agent_registry,
+            capability_registry,
+        )
+        manager = AgentLifecycleManager(
+            agent_registry=self.agent_registry,
+            division_registry=self.division_registry,
+            capability_assignment_registry=assignment_registry,
+        )
+
+        agent = StubAgent(
+            "Writer",
+            "Content creation",
+            division_id=self.division.division_id,
+        )
+        manager.register_agent(agent)
+
+        original_capability_ids = [
+            capability.capability_id for capability in capabilities
+        ]
+
+        for capability_id in original_capability_ids:
+            assignment_registry.assign(agent.agent_id, capability_id)
+
+        def partially_remove_then_fail(agent_id):
+            assignment_registry.unassign(
+                agent_id,
+                original_capability_ids[0],
+            )
+            raise RuntimeError("Capability cleanup failed.")
+
+        assignment_registry.unassign_all_for_agent = Mock(
+            side_effect=partially_remove_then_fail
+        )
+
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "Capability cleanup failed",
+        ):
+            manager.unregister_agent(agent.agent_id)
+
+        self.assertIs(
+            self.agent_registry.get(agent.agent_id),
+            agent,
+        )
+        self.assertTrue(self.division.has_agent(agent.agent_id))
+        self.assertEqual(
+            agent.division_id,
+            self.division.division_id,
+        )
+        self.assertEqual(
+            assignment_registry.get_capability_ids(agent.agent_id),
+            original_capability_ids,
+        )
+
+        for capability_id in original_capability_ids:
+            self.assertIn(
+                agent.agent_id,
+                assignment_registry.get_agent_ids(capability_id),
             )
 
     def test_rejects_invalid_agent_registry(self):
