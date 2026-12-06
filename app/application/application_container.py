@@ -1,0 +1,123 @@
+"""Compose and expose shared application dependencies."""
+
+from dataclasses import dataclass
+
+from app.core.agent_configuration_registry import AgentConfigurationRegistry
+from app.core.agent_registry import AgentRegistry
+from app.departments.department_registry import DepartmentRegistry
+from app.divisions.division_registry import DivisionRegistry
+from app.organizations.organization_registry import OrganizationRegistry
+from app.services.agent_configuration.agent_configuration_manager import (
+    AgentConfigurationManager,
+)
+from app.services.agent_lifecycle.agent_lifecycle_manager import (
+    AgentLifecycleManager,
+)
+from app.services.organization_hierarchy.organization_hierarchy_manager import (
+    OrganizationHierarchyManager,
+)
+from app.tasks.agent_capability_assignment_registry import (
+    AgentCapabilityAssignmentRegistry,
+)
+from app.tasks.agent_capability_registry import AgentCapabilityRegistry
+from app.tasks.task_execution_coordinator import TaskExecutionCoordinator
+from app.tasks.task_planner import TaskPlanner
+from app.tasks.task_registry import TaskRegistry
+from app.tasks.task_router import TaskRouter
+
+
+@dataclass(frozen=True)
+class ApplicationContainer:
+    """Hold shared application dependencies."""
+
+    agent_registry: AgentRegistry
+    agent_configuration_registry: AgentConfigurationRegistry
+    agent_configuration_manager: AgentConfigurationManager
+
+    agent_capability_registry: AgentCapabilityRegistry
+    agent_capability_assignment_registry: AgentCapabilityAssignmentRegistry
+
+    organization_registry: OrganizationRegistry
+    department_registry: DepartmentRegistry
+    division_registry: DivisionRegistry
+    organization_hierarchy_manager: OrganizationHierarchyManager
+
+    agent_lifecycle_manager: AgentLifecycleManager
+
+    task_registry: TaskRegistry
+    task_planner: TaskPlanner
+    task_router: TaskRouter
+    task_execution_coordinator: TaskExecutionCoordinator
+
+
+def create_application_container() -> ApplicationContainer:
+    """Build an application container with shared dependencies."""
+    agent_registry = AgentRegistry()
+
+    agent_configuration_registry = AgentConfigurationRegistry()
+    agent_configuration_manager = AgentConfigurationManager(
+        agent_registry=agent_registry,
+        configuration_registry=agent_configuration_registry,
+    )
+
+    agent_capability_registry = AgentCapabilityRegistry()
+    agent_capability_assignment_registry = (
+        AgentCapabilityAssignmentRegistry(
+            agent_registry=agent_registry,
+            capability_registry=agent_capability_registry,
+        )
+    )
+
+    organization_registry = OrganizationRegistry()
+    division_registry = DivisionRegistry()
+    department_registry = DepartmentRegistry(
+        organization_registry=organization_registry,
+        division_registry=division_registry,
+    )
+
+    organization_hierarchy_manager = OrganizationHierarchyManager(
+        organization_registry=organization_registry,
+        department_registry=department_registry,
+        division_registry=division_registry,
+        agent_registry=agent_registry,
+    )
+
+    agent_lifecycle_manager = AgentLifecycleManager(
+        agent_registry=agent_registry,
+        division_registry=division_registry,
+        configuration_manager=agent_configuration_manager,
+        organization_hierarchy_manager=organization_hierarchy_manager,
+        capability_assignment_registry=agent_capability_assignment_registry,
+    )
+
+    task_registry = TaskRegistry()
+    task_planner = TaskPlanner(
+        agent_registry=agent_registry,
+        capability_registry=agent_capability_registry,
+        assignment_registry=agent_capability_assignment_registry,
+    )
+    task_router = TaskRouter(agent_registry=agent_registry)
+    task_execution_coordinator = TaskExecutionCoordinator(
+        task_router=task_router,
+        agent_registry=agent_registry,
+        task_registry=task_registry,
+    )
+
+    return ApplicationContainer(
+        agent_registry=agent_registry,
+        agent_configuration_registry=agent_configuration_registry,
+        agent_configuration_manager=agent_configuration_manager,
+        agent_capability_registry=agent_capability_registry,
+        agent_capability_assignment_registry=(
+            agent_capability_assignment_registry
+        ),
+        organization_registry=organization_registry,
+        department_registry=department_registry,
+        division_registry=division_registry,
+        organization_hierarchy_manager=organization_hierarchy_manager,
+        agent_lifecycle_manager=agent_lifecycle_manager,
+        task_registry=task_registry,
+        task_planner=task_planner,
+        task_router=task_router,
+        task_execution_coordinator=task_execution_coordinator,
+    )
