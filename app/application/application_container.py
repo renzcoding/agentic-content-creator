@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from app.application.task_application_service import TaskApplicationService
+
 from app.core.agent_configuration_registry import AgentConfigurationRegistry
 from app.core.agent_registry import AgentRegistry
 from app.departments.department_registry import DepartmentRegistry
@@ -48,6 +50,7 @@ class ApplicationContainer:
     task_planner: TaskPlanner
     task_router: TaskRouter
     task_execution_coordinator: TaskExecutionCoordinator
+    task_application_service: TaskApplicationService
 
 
 def create_application_container() -> ApplicationContainer:
@@ -102,6 +105,11 @@ def create_application_container() -> ApplicationContainer:
         agent_registry=agent_registry,
         task_registry=task_registry,
     )
+    task_application_service = TaskApplicationService(
+        task_registry=task_registry,
+        task_planner=task_planner,
+        task_execution_coordinator=task_execution_coordinator,
+    )
 
     return ApplicationContainer(
         agent_registry=agent_registry,
@@ -120,4 +128,5 @@ def create_application_container() -> ApplicationContainer:
         task_planner=task_planner,
         task_router=task_router,
         task_execution_coordinator=task_execution_coordinator,
+        task_application_service=task_application_service,
     )

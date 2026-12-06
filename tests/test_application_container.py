@@ -4,6 +4,7 @@ import unittest
 
 from app.application import (
     ApplicationContainer,
+    TaskApplicationService,
     create_application_container,
 )
 
@@ -91,6 +92,10 @@ class TestApplicationContainer(unittest.TestCase):
         )
         self.assertIsNot(first.task_registry, second.task_registry)
         self.assertIsNot(
+            first.task_application_service,
+            second.task_application_service,
+        )
+        self.assertIsNot(
             first.organization_registry,
             second.organization_registry,
         )
@@ -118,6 +123,18 @@ class TestApplicationContainer(unittest.TestCase):
         self.assertIs(coordinator._task_router, router)
         self.assertIs(coordinator._agent_registry, container.agent_registry)
         self.assertIs(coordinator._task_registry, container.task_registry)
+
+    def test_task_application_service_uses_shared_dependencies(self):
+        container = create_application_container()
+        service = container.task_application_service
+
+        self.assertIsInstance(service, TaskApplicationService)
+        self.assertIs(service._task_registry, container.task_registry)
+        self.assertIs(service._task_planner, container.task_planner)
+        self.assertIs(
+            service._task_execution_coordinator,
+            container.task_execution_coordinator,
+        )
 
     def test_container_dependency_references_are_immutable(self):
         container = create_application_container()
