@@ -5,6 +5,7 @@ from app.workflows.workflow_orchestrator import WorkflowOrchestrator
 
 from app.workflows.workflow_result import WorkflowResult
 from app.workflows.workflow_stage_handler import WorkflowStageHandler
+from app.workflows.workflow_stage_outcome import WorkflowStageOutcome
 from app.workflows.workflow_stage_result import WorkflowStageResult
 from app.workflows.workflow_stage_status import WorkflowStageStatus
 from app.workflows.workflow_status import WorkflowStatus
@@ -14,6 +15,7 @@ __all__ = [
     "WorkflowOrchestrator",
     "WorkflowResult",
     "WorkflowStageHandler",
+    "WorkflowStageOutcome",
     "WorkflowStageResult",
     "WorkflowStageStatus",
     "WorkflowStatus",

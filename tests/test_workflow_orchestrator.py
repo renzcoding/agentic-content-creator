@@ -4,6 +4,7 @@ from app.workflows import (
     WorkflowContext,
     WorkflowOrchestrator,
     WorkflowStageHandler,
+    WorkflowStageOutcome,
     WorkflowStageStatus,
     WorkflowStatus,
 )
@@ -203,6 +204,81 @@ class TestWorkflowOrchestrator(unittest.TestCase):
         self.assertEqual(
             result.stage_results[0].error,
             "RuntimeError",
+        )
+
+    def test_accepts_completed_stage_outcome(self):
+        output = {"task_id": "task-123"}
+        handler = ExampleHandler(
+            "planning",
+            lambda context: WorkflowStageOutcome(
+                status=WorkflowStageStatus.COMPLETED,
+                output=output,
+            ),
+        )
+
+        result = WorkflowOrchestrator([handler]).execute()
+
+        self.assertEqual(result.status, WorkflowStatus.COMPLETED)
+        self.assertEqual(
+            result.stage_results[0].status,
+            WorkflowStageStatus.COMPLETED,
+        )
+        self.assertEqual(result.stage_results[0].output, output)
+        self.assertIsNone(result.stage_results[0].error)
+
+    def test_accepts_completed_stage_outcome_with_none_output(self):
+        handler = ExampleHandler(
+            "planning",
+            lambda context: WorkflowStageOutcome(
+                status=WorkflowStageStatus.COMPLETED,
+            ),
+        )
+
+        result = WorkflowOrchestrator([handler]).execute()
+
+        self.assertEqual(result.status, WorkflowStatus.COMPLETED)
+        self.assertIsNone(result.stage_results[0].output)
+
+    def test_failed_stage_outcome_stops_subsequent_stages(self):
+        execution_order = []
+
+        handlers = [
+            ExampleHandler(
+                "planning",
+                lambda context: execution_order.append("planning"),
+            ),
+            ExampleHandler(
+                "execution",
+                lambda context: WorkflowStageOutcome(
+                    status=WorkflowStageStatus.FAILED,
+                    error="No Agent was routed.",
+                ),
+            ),
+            ExampleHandler(
+                "publishing",
+                lambda context: execution_order.append("publishing"),
+            ),
+        ]
+
+        context = WorkflowContext()
+        result = WorkflowOrchestrator(handlers).execute(context)
+
+        self.assertEqual(execution_order, ["planning"])
+        self.assertEqual(result.workflow_id, context.workflow_id)
+        self.assertEqual(result.status, WorkflowStatus.FAILED)
+        self.assertEqual(len(result.stage_results), 2)
+        self.assertEqual(
+            result.stage_results[-1].status,
+            WorkflowStageStatus.FAILED,
+        )
+        self.assertEqual(
+            result.stage_results[-1].error,
+            "No Agent was routed.",
+        )
+        self.assertIsNone(result.stage_results[-1].output)
+        self.assertEqual(
+            result.error,
+            "Stage 'execution' failed: No Agent was routed.",
         )
 
     def test_does_not_swallow_base_exceptions(self):

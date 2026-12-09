@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from app.workflows.workflow_context import WorkflowContext
 from app.workflows.workflow_result import WorkflowResult
 from app.workflows.workflow_stage_handler import WorkflowStageHandler
+from app.workflows.workflow_stage_outcome import WorkflowStageOutcome
 from app.workflows.workflow_stage_result import WorkflowStageResult
 from app.workflows.workflow_stage_status import WorkflowStageStatus
 from app.workflows.workflow_status import WorkflowStatus
@@ -94,11 +95,34 @@ class WorkflowOrchestrator:
                     error=f"Stage '{stage_name}' failed: {error}",
                 )
 
+            if isinstance(output, WorkflowStageOutcome):
+                if output.status is WorkflowStageStatus.FAILED:
+                    stage_results.append(
+                        WorkflowStageResult(
+                            stage_name=stage_name,
+                            status=WorkflowStageStatus.FAILED,
+                            error=output.error,
+                        )
+                    )
+
+                    return WorkflowResult(
+                        workflow_id=context.workflow_id,
+                        status=WorkflowStatus.FAILED,
+                        stage_results=tuple(stage_results),
+                        error=(
+                            f"Stage '{stage_name}' failed: {output.error}"
+                        ),
+                    )
+
+                stage_output = output.output
+            else:
+                stage_output = output
+
             stage_results.append(
                 WorkflowStageResult(
                     stage_name=stage_name,
                     status=WorkflowStageStatus.COMPLETED,
-                    output=output,
+                    output=stage_output,
                 )
             )
 
