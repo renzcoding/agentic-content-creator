@@ -26,6 +26,10 @@ from app.tasks.task_execution_coordinator import TaskExecutionCoordinator
 from app.tasks.task_planner import TaskPlanner
 from app.tasks.task_registry import TaskRegistry
 from app.tasks.task_router import TaskRouter
+from app.workflows.task_backed_workflow_stage_handler import (
+    TaskBackedWorkflowStageHandler,
+)
+from app.workflows.workflow_orchestrator import WorkflowOrchestrator
 
 
 @dataclass(frozen=True)
@@ -51,6 +55,8 @@ class ApplicationContainer:
     task_router: TaskRouter
     task_execution_coordinator: TaskExecutionCoordinator
     task_application_service: TaskApplicationService
+    task_backed_workflow_stage_handler: TaskBackedWorkflowStageHandler
+    workflow_orchestrator: WorkflowOrchestrator
 
 
 def create_application_container() -> ApplicationContainer:
@@ -111,6 +117,13 @@ def create_application_container() -> ApplicationContainer:
         task_execution_coordinator=task_execution_coordinator,
     )
 
+    task_backed_workflow_stage_handler = TaskBackedWorkflowStageHandler(
+        task_application_service=task_application_service,
+    )
+    workflow_orchestrator = WorkflowOrchestrator(
+        stage_handlers=(task_backed_workflow_stage_handler,),
+    )
+
     return ApplicationContainer(
         agent_registry=agent_registry,
         agent_configuration_registry=agent_configuration_registry,
@@ -129,4 +142,8 @@ def create_application_container() -> ApplicationContainer:
         task_router=task_router,
         task_execution_coordinator=task_execution_coordinator,
         task_application_service=task_application_service,
+        task_backed_workflow_stage_handler=(
+            task_backed_workflow_stage_handler
+        ),
+        workflow_orchestrator=workflow_orchestrator,
     )

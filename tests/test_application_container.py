@@ -2,6 +2,15 @@
 
 import unittest
 
+from app.agents.base_agent import BaseAgent
+from app.tasks import AgentCapability, TaskStatus
+from app.workflows import (
+    WorkflowContext,
+    TaskBackedWorkflowStageHandler,
+    WorkflowOrchestrator,
+    WorkflowStatus,
+)
+
 from app.application import (
     ApplicationContainer,
     TaskApplicationService,
@@ -135,6 +144,116 @@ class TestApplicationContainer(unittest.TestCase):
             service._task_execution_coordinator,
             container.task_execution_coordinator,
         )
+
+    def test_workflow_components_use_shared_dependencies(self):
+        container = create_application_container()
+
+        handler = container.task_backed_workflow_stage_handler
+        orchestrator = container.workflow_orchestrator
+
+        self.assertIsInstance(handler, TaskBackedWorkflowStageHandler)
+        self.assertIs(
+            handler._task_application_service,
+            container.task_application_service,
+        )
+        self.assertIsInstance(orchestrator, WorkflowOrchestrator)
+        self.assertEqual(len(orchestrator._stage_handlers), 1)
+        self.assertIs(orchestrator._stage_handlers[0][0], handler)
+
+    def test_each_container_has_independent_workflow_dependencies(self):
+        first = create_application_container()
+        second = create_application_container()
+
+        self.assertIsNot(
+            first.task_backed_workflow_stage_handler,
+            second.task_backed_workflow_stage_handler,
+        )
+        self.assertIsNot(
+            first.workflow_orchestrator,
+            second.workflow_orchestrator,
+        )
+        self.assertIsNot(
+            first.workflow_orchestrator._stage_handlers[0][0],
+            second.workflow_orchestrator._stage_handlers[0][0],
+        )
+
+    def test_executes_registered_task_through_composed_workflow(self):
+        class StubAgent(BaseAgent):
+            def __init__(self):
+                super().__init__(name="Workflow Executor", role="executor")
+                self.received_tasks = []
+
+            def run(self, task):
+                self.received_tasks.append(task)
+                return "Workflow task completed"
+
+        container = create_application_container()
+        capability = AgentCapability(
+            name="Workflow Execution",
+            description="Execute workflow tasks",
+        )
+        container.agent_capability_registry.register(capability)
+
+        agent = StubAgent()
+        container.agent_registry.register(agent)
+        container.agent_capability_assignment_registry.assign(
+            agent.agent_id,
+            capability.capability_id,
+        )
+
+        task = container.task_application_service.create_task(
+            "Execute through composed workflow"
+        )
+        context = WorkflowContext(
+            inputs={
+                "task_id": task.task_id,
+                "required_capability_ids": [capability.capability_id],
+            }
+        )
+
+        result = container.workflow_orchestrator.execute(context)
+
+        self.assertIs(result.status, WorkflowStatus.COMPLETED)
+        self.assertEqual(len(result.stage_results), 1)
+        self.assertEqual(
+            result.stage_results[0].stage_name,
+            "task_execution",
+        )
+        self.assertEqual(
+            result.stage_results[0].output,
+            "Workflow task completed",
+        )
+        self.assertIs(task.status, TaskStatus.COMPLETED)
+        self.assertEqual(
+            agent.received_tasks,
+            ["Execute through composed workflow"],
+        )
+        self.assertIn("task_plan", context.artifacts)
+        self.assertIn("task_execution_result", context.artifacts)
+
+    def test_preserves_not_routed_workflow_failure(self):
+        container = create_application_container()
+        capability = AgentCapability(
+            name="Unassigned Workflow Capability",
+            description="A registered capability without an assigned Agent",
+        )
+        container.agent_capability_registry.register(capability)
+
+        task = container.task_application_service.create_task(
+            "Execute workflow task without an eligible Agent"
+        )
+        context = WorkflowContext(
+            inputs={
+                "task_id": task.task_id,
+                "required_capability_ids": [capability.capability_id],
+            }
+        )
+
+        result = container.workflow_orchestrator.execute(context)
+
+        self.assertIs(result.status, WorkflowStatus.FAILED)
+        self.assertIs(task.status, TaskStatus.PENDING)
+        self.assertIn("could not be routed", result.error)
 
     def test_container_dependency_references_are_immutable(self):
         container = create_application_container()
