@@ -159,6 +159,10 @@ class TestApplicationContainer(unittest.TestCase):
         self.assertIsInstance(orchestrator, WorkflowOrchestrator)
         self.assertEqual(len(orchestrator._stage_handlers), 1)
         self.assertIs(orchestrator._stage_handlers[0][0], handler)
+        self.assertIs(
+            orchestrator._lifecycle_manager_factory,
+            container.workflow_lifecycle_manager_factory,
+        )
 
     def test_container_exposes_workflow_lifecycle_manager_factory(self):
         from app.workflows import WorkflowLifecycleManagerFactory

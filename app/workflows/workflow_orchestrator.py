@@ -3,6 +3,9 @@
 from collections.abc import Iterable
 
 from app.workflows.workflow_context import WorkflowContext
+from app.workflows.workflow_lifecycle_manager_factory import (
+    WorkflowLifecycleManagerFactory,
+)
 from app.workflows.workflow_result import WorkflowResult
 from app.workflows.workflow_stage_handler import WorkflowStageHandler
 from app.workflows.workflow_stage_outcome import WorkflowStageOutcome
@@ -17,8 +20,18 @@ class WorkflowOrchestrator:
     def __init__(
         self,
         stage_handlers: Iterable[WorkflowStageHandler],
+        lifecycle_manager_factory: WorkflowLifecycleManagerFactory | None = None,
     ) -> None:
-        """Initialize the orchestrator with an ordered handler collection."""
+        """Initialize the orchestrator with ordered handlers and optional lifecycle management."""
+        if lifecycle_manager_factory is not None and not isinstance(
+            lifecycle_manager_factory,
+            WorkflowLifecycleManagerFactory,
+        ):
+            raise TypeError(
+                "Lifecycle manager factory must be a "
+                "WorkflowLifecycleManagerFactory."
+            )
+
         if isinstance(stage_handlers, (str, bytes)):
             raise TypeError("Stage handlers must be an iterable of handlers.")
 
@@ -60,6 +73,7 @@ class WorkflowOrchestrator:
             validated_handlers.append((handler, normalized_name))
 
         self._stage_handlers = tuple(validated_handlers)
+        self._lifecycle_manager_factory = lifecycle_manager_factory
 
     def execute(
         self,
@@ -70,6 +84,14 @@ class WorkflowOrchestrator:
             context = WorkflowContext()
         elif not isinstance(context, WorkflowContext):
             raise TypeError("Context must be a WorkflowContext or None.")
+
+        lifecycle_manager = (
+            self._lifecycle_manager_factory.create(context)
+            if self._lifecycle_manager_factory is not None
+            else None
+        )
+        if lifecycle_manager is not None:
+            lifecycle_manager.start()
 
         stage_results: list[WorkflowStageResult] = []
 
@@ -88,11 +110,15 @@ class WorkflowOrchestrator:
                     )
                 )
 
+                result_error = f"Stage '{stage_name}' failed: {error}"
+                if lifecycle_manager is not None:
+                    lifecycle_manager.fail(result_error)
+
                 return WorkflowResult(
                     workflow_id=context.workflow_id,
                     status=WorkflowStatus.FAILED,
                     stage_results=tuple(stage_results),
-                    error=f"Stage '{stage_name}' failed: {error}",
+                    error=result_error,
                 )
 
             if isinstance(output, WorkflowStageOutcome):
@@ -105,13 +131,17 @@ class WorkflowOrchestrator:
                         )
                     )
 
+                    result_error = (
+                        f"Stage '{stage_name}' failed: {output.error}"
+                    )
+                    if lifecycle_manager is not None:
+                        lifecycle_manager.fail(result_error)
+
                     return WorkflowResult(
                         workflow_id=context.workflow_id,
                         status=WorkflowStatus.FAILED,
                         stage_results=tuple(stage_results),
-                        error=(
-                            f"Stage '{stage_name}' failed: {output.error}"
-                        ),
+                        error=result_error,
                     )
 
                 stage_output = output.output
@@ -125,6 +155,9 @@ class WorkflowOrchestrator:
                     output=stage_output,
                 )
             )
+
+        if lifecycle_manager is not None:
+            lifecycle_manager.complete()
 
         return WorkflowResult(
             workflow_id=context.workflow_id,

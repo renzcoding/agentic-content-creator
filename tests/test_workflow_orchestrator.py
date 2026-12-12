@@ -2,6 +2,7 @@ import unittest
 
 from app.workflows import (
     WorkflowContext,
+    WorkflowLifecycleManagerFactory,
     WorkflowOrchestrator,
     WorkflowStageHandler,
     WorkflowStageOutcome,
@@ -21,6 +22,19 @@ class ExampleHandler(WorkflowStageHandler):
 
     def execute(self, context):
         return self._callback(context)
+
+
+class RecordingWorkflowLifecycleManagerFactory(WorkflowLifecycleManagerFactory):
+    def __init__(self):
+        super().__init__()
+        self.created_contexts = []
+        self.created_managers = []
+
+    def create(self, context):
+        manager = super().create(context)
+        self.created_contexts.append(context)
+        self.created_managers.append(manager)
+        return manager
 
 
 class TestWorkflowOrchestrator(unittest.TestCase):
@@ -312,6 +326,98 @@ class TestWorkflowOrchestrator(unittest.TestCase):
         result = orchestrator.execute()
 
         self.assertEqual(len(result.stage_results), 1)
+
+
+    def test_lifecycle_factory_receives_exact_workflow_context(self):
+        factory = RecordingWorkflowLifecycleManagerFactory()
+        context = WorkflowContext()
+        received_contexts = []
+        handler = ExampleHandler(
+            "planning",
+            lambda current: received_contexts.append(current) or "done",
+        )
+
+        result = WorkflowOrchestrator(
+            [handler],
+            lifecycle_manager_factory=factory,
+        ).execute(context)
+
+        self.assertIs(factory.created_contexts[0], context)
+        self.assertIs(received_contexts[0], context)
+        self.assertEqual(result.workflow_id, context.workflow_id)
+
+    def test_lifecycle_manager_completes_successful_workflow(self):
+        factory = RecordingWorkflowLifecycleManagerFactory()
+        orchestrator = WorkflowOrchestrator(
+            [ExampleHandler("planning", lambda context: "done")],
+            lifecycle_manager_factory=factory,
+        )
+
+        result = orchestrator.execute()
+        manager = factory.created_managers[0]
+
+        self.assertIs(result.status, WorkflowStatus.COMPLETED)
+        self.assertIs(manager.status, WorkflowStatus.COMPLETED)
+        self.assertIsNone(manager.error)
+
+    def test_lifecycle_manager_fails_when_stage_raises_exception(self):
+        factory = RecordingWorkflowLifecycleManagerFactory()
+        handler = ExampleHandler(
+            "planning",
+            lambda context: (_ for _ in ()).throw(RuntimeError("Stage error")),
+        )
+        orchestrator = WorkflowOrchestrator(
+            [handler],
+            lifecycle_manager_factory=factory,
+        )
+
+        result = orchestrator.execute()
+        manager = factory.created_managers[0]
+
+        self.assertIs(result.status, WorkflowStatus.FAILED)
+        self.assertIs(manager.status, WorkflowStatus.FAILED)
+        self.assertEqual(manager.error, result.error)
+
+    def test_lifecycle_manager_fails_when_stage_returns_failed_outcome(self):
+        factory = RecordingWorkflowLifecycleManagerFactory()
+        handler = ExampleHandler(
+            "planning",
+            lambda context: WorkflowStageOutcome(
+                status=WorkflowStageStatus.FAILED,
+                error="Routing failed",
+            ),
+        )
+        orchestrator = WorkflowOrchestrator(
+            [handler],
+            lifecycle_manager_factory=factory,
+        )
+
+        result = orchestrator.execute()
+        manager = factory.created_managers[0]
+
+        self.assertIs(result.status, WorkflowStatus.FAILED)
+        self.assertIs(manager.status, WorkflowStatus.FAILED)
+        self.assertEqual(manager.error, result.error)
+
+    def test_lifecycle_factory_creates_new_manager_for_each_execution(self):
+        factory = RecordingWorkflowLifecycleManagerFactory()
+        orchestrator = WorkflowOrchestrator(
+            [ExampleHandler("planning", lambda context: "done")],
+            lifecycle_manager_factory=factory,
+        )
+        first_context = WorkflowContext()
+        second_context = WorkflowContext()
+
+        orchestrator.execute(first_context)
+        orchestrator.execute(second_context)
+
+        self.assertEqual(len(factory.created_managers), 2)
+        self.assertIsNot(
+            factory.created_managers[0],
+            factory.created_managers[1],
+        )
+        self.assertIs(factory.created_contexts[0], first_context)
+        self.assertIs(factory.created_contexts[1], second_context)
 
 
 if __name__ == "__main__":

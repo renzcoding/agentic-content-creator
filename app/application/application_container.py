@@ -127,6 +127,7 @@ def create_application_container() -> ApplicationContainer:
     workflow_lifecycle_manager_factory = WorkflowLifecycleManagerFactory()
     workflow_orchestrator = WorkflowOrchestrator(
         stage_handlers=(task_backed_workflow_stage_handler,),
+        lifecycle_manager_factory=workflow_lifecycle_manager_factory,
     )
 
     return ApplicationContainer(
