@@ -10,6 +10,7 @@ from app.workflows.workflow_stage_outcome import WorkflowStageOutcome
 from app.workflows.workflow_stage_result import WorkflowStageResult
 from app.workflows.workflow_stage_status import WorkflowStageStatus
 from app.workflows.workflow_status import WorkflowStatus
+from app.workflows.workflow_status_transition_policy import WorkflowStatusTransitionPolicy
 
 __all__ = [
     "WorkflowContext",
@@ -21,4 +22,5 @@ __all__ = [
     "WorkflowStageResult",
     "WorkflowStageStatus",
     "WorkflowStatus",
+    "WorkflowStatusTransitionPolicy",
 ]
