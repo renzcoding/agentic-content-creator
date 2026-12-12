@@ -1,6 +1,7 @@
 """Expose workflow models and orchestration components."""
 
 from app.workflows.workflow_context import WorkflowContext
+from app.workflows.workflow_lifecycle_manager import WorkflowLifecycleManager
 from app.workflows.task_backed_workflow_stage_handler import TaskBackedWorkflowStageHandler
 from app.workflows.workflow_orchestrator import WorkflowOrchestrator
 
@@ -14,6 +15,7 @@ from app.workflows.workflow_status_transition_policy import WorkflowStatusTransi
 
 __all__ = [
     "WorkflowContext",
+    "WorkflowLifecycleManager",
     "TaskBackedWorkflowStageHandler",
     "WorkflowOrchestrator",
     "WorkflowResult",
