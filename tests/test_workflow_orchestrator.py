@@ -1,5 +1,7 @@
 import unittest
 
+from app.workflows.workflow_lifecycle_manager import WorkflowLifecycleManager
+
 from app.workflows import (
     WorkflowContext,
     WorkflowLifecycleManagerFactory,
@@ -35,6 +37,49 @@ class RecordingWorkflowLifecycleManagerFactory(WorkflowLifecycleManagerFactory):
         self.created_contexts.append(context)
         self.created_managers.append(manager)
         return manager
+
+
+class FailingWorkflowLifecycleManager(WorkflowLifecycleManager):
+    def __init__(self, context, operation, error):
+        super().__init__(context)
+        self.operation = operation
+        self.failure = error
+
+    def start(self):
+        if self.operation == "start":
+            raise self.failure
+        super().start()
+
+    def complete(self):
+        if self.operation == "complete":
+            raise self.failure
+        super().complete()
+
+    def fail(self, error):
+        if self.operation == "fail":
+            raise self.failure
+        super().fail(error)
+
+
+class FailingWorkflowLifecycleManagerFactory(
+    WorkflowLifecycleManagerFactory
+):
+    def __init__(self, operation, error):
+        super().__init__()
+        self.operation = operation
+        self.failure = error
+        self.manager = None
+
+    def create(self, context):
+        if self.operation == "create":
+            raise self.failure
+
+        self.manager = FailingWorkflowLifecycleManager(
+            context,
+            self.operation,
+            self.failure,
+        )
+        return self.manager
 
 
 class TestWorkflowOrchestrator(unittest.TestCase):
@@ -418,6 +463,79 @@ class TestWorkflowOrchestrator(unittest.TestCase):
         )
         self.assertIs(factory.created_contexts[0], first_context)
         self.assertIs(factory.created_contexts[1], second_context)
+
+    def test_propagates_lifecycle_factory_creation_failure(self):
+        error = RuntimeError("Factory failure")
+        factory = FailingWorkflowLifecycleManagerFactory("create", error)
+        executions = []
+        handler = ExampleHandler(
+            "planning",
+            lambda context: executions.append(context),
+        )
+
+        with self.assertRaises(RuntimeError) as raised:
+            WorkflowOrchestrator(
+                [handler],
+                lifecycle_manager_factory=factory,
+            ).execute()
+
+        self.assertIs(raised.exception, error)
+        self.assertEqual(executions, [])
+
+    def test_propagates_lifecycle_start_failure_before_stage_execution(self):
+        error = RuntimeError("Start failure")
+        factory = FailingWorkflowLifecycleManagerFactory("start", error)
+        executions = []
+        handler = ExampleHandler(
+            "planning",
+            lambda context: executions.append(context),
+        )
+
+        with self.assertRaises(RuntimeError) as raised:
+            WorkflowOrchestrator(
+                [handler],
+                lifecycle_manager_factory=factory,
+            ).execute()
+
+        self.assertIs(raised.exception, error)
+        self.assertEqual(executions, [])
+        self.assertIs(factory.manager.status, WorkflowStatus.PENDING)
+
+    def test_propagates_lifecycle_failure_recording_error(self):
+        error = RuntimeError("Lifecycle failure recording failed")
+        factory = FailingWorkflowLifecycleManagerFactory("fail", error)
+        handler = ExampleHandler(
+            "planning",
+            lambda context: (_ for _ in ()).throw(RuntimeError("Stage error")),
+        )
+
+        with self.assertRaises(RuntimeError) as raised:
+            WorkflowOrchestrator(
+                [handler],
+                lifecycle_manager_factory=factory,
+            ).execute()
+
+        self.assertIs(raised.exception, error)
+        self.assertIs(factory.manager.status, WorkflowStatus.IN_PROGRESS)
+
+    def test_propagates_lifecycle_completion_failure(self):
+        error = RuntimeError("Completion failure")
+        factory = FailingWorkflowLifecycleManagerFactory("complete", error)
+        executions = []
+        handler = ExampleHandler(
+            "planning",
+            lambda context: executions.append(context) or "done",
+        )
+
+        with self.assertRaises(RuntimeError) as raised:
+            WorkflowOrchestrator(
+                [handler],
+                lifecycle_manager_factory=factory,
+            ).execute()
+
+        self.assertIs(raised.exception, error)
+        self.assertEqual(len(executions), 1)
+        self.assertIs(factory.manager.status, WorkflowStatus.IN_PROGRESS)
 
 
 if __name__ == "__main__":
