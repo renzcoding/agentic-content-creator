@@ -1,9 +1,11 @@
 """Expose application composition components."""
 
+from app.application.content_workflow_service import ContentWorkflowService
 from app.application.task_application_service import TaskApplicationService
 
 __all__ = [
     "ApplicationContainer",
+    "ContentWorkflowService",
     "TaskApplicationService",
     "create_application_container",
 ]

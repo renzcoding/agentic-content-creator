@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from app.application.content_workflow_service import ContentWorkflowService
 from app.application.task_application_service import TaskApplicationService
 
 from app.core.agent_configuration_registry import AgentConfigurationRegistry
@@ -26,6 +27,10 @@ from app.tasks.task_execution_coordinator import TaskExecutionCoordinator
 from app.tasks.task_planner import TaskPlanner
 from app.tasks.task_registry import TaskRegistry
 from app.tasks.task_router import TaskRouter
+from app.workflows.content_workflow import execute_content_workflow
+from app.workflows.content_workflow_stage_handler import (
+    ContentWorkflowStageHandler,
+)
 from app.workflows.task_backed_workflow_stage_handler import (
     TaskBackedWorkflowStageHandler,
 )
@@ -52,6 +57,9 @@ class ApplicationContainer:
     organization_hierarchy_manager: OrganizationHierarchyManager
 
     agent_lifecycle_manager: AgentLifecycleManager
+
+    content_workflow_service: ContentWorkflowService
+    content_workflow_stage_handler: ContentWorkflowStageHandler
 
     task_registry: TaskRegistry
     task_planner: TaskPlanner
@@ -103,6 +111,13 @@ def create_application_container() -> ApplicationContainer:
         capability_assignment_registry=agent_capability_assignment_registry,
     )
 
+    content_workflow_service = ContentWorkflowService(
+        run_content_workflow=execute_content_workflow,
+    )
+    content_workflow_stage_handler = ContentWorkflowStageHandler(
+        content_workflow_service=content_workflow_service,
+    )
+
     task_registry = TaskRegistry()
     task_planner = TaskPlanner(
         agent_registry=agent_registry,
@@ -143,6 +158,8 @@ def create_application_container() -> ApplicationContainer:
         division_registry=division_registry,
         organization_hierarchy_manager=organization_hierarchy_manager,
         agent_lifecycle_manager=agent_lifecycle_manager,
+        content_workflow_service=content_workflow_service,
+        content_workflow_stage_handler=content_workflow_stage_handler,
         task_registry=task_registry,
         task_planner=task_planner,
         task_router=task_router,

@@ -13,9 +13,11 @@ from app.workflows import (
 
 from app.application import (
     ApplicationContainer,
+    ContentWorkflowService,
     TaskApplicationService,
     create_application_container,
 )
+from app.workflows import ContentWorkflowStageHandler
 
 
 class TestApplicationContainer(unittest.TestCase):
@@ -277,6 +279,38 @@ class TestApplicationContainer(unittest.TestCase):
         self.assertIs(result.status, WorkflowStatus.FAILED)
         self.assertIs(task.status, TaskStatus.PENDING)
         self.assertIn("could not be routed", result.error)
+
+    def test_content_workflow_components_use_shared_dependencies(self):
+        container = create_application_container()
+
+        service = container.content_workflow_service
+        handler = container.content_workflow_stage_handler
+        orchestrator = container.workflow_orchestrator
+
+        self.assertIsInstance(service, ContentWorkflowService)
+        self.assertIsInstance(handler, ContentWorkflowStageHandler)
+        self.assertIs(handler._content_workflow_service, service)
+
+        # Content workflow remains independently invokable.
+        # The task orchestrator must not execute it implicitly.
+        self.assertEqual(len(orchestrator._stage_handlers), 1)
+        self.assertIs(
+            orchestrator._stage_handlers[0][0],
+            container.task_backed_workflow_stage_handler,
+        )
+
+    def test_each_container_has_independent_content_workflow_dependencies(self):
+        first = create_application_container()
+        second = create_application_container()
+
+        self.assertIsNot(
+            first.content_workflow_service,
+            second.content_workflow_service,
+        )
+        self.assertIsNot(
+            first.content_workflow_stage_handler,
+            second.content_workflow_stage_handler,
+        )
 
     def test_container_dependency_references_are_immutable(self):
         container = create_application_container()

@@ -17,6 +17,7 @@ from app.workflows.workflow_status import WorkflowStatus
 from app.workflows.workflow_status_transition_policy import WorkflowStatusTransitionPolicy
 
 __all__ = [
+    "ContentWorkflowStageHandler",
     "WorkflowContext",
     "WorkflowLifecycleManager",
     "WorkflowLifecycleManagerFactory",
@@ -30,3 +31,17 @@ __all__ = [
     "WorkflowStatus",
     "WorkflowStatusTransitionPolicy",
 ]
+
+
+def __getattr__(name: str):
+    """Load application-dependent workflow components lazily."""
+    if name == "ContentWorkflowStageHandler":
+        from app.workflows.content_workflow_stage_handler import (
+            ContentWorkflowStageHandler,
+        )
+
+        return ContentWorkflowStageHandler
+
+    raise AttributeError(
+        f"module {__name__!r} has no attribute {name!r}"
+    )

@@ -6,13 +6,21 @@ from app.tools.quality_checker import quality_check
 from app.tools.visual_asset_agent import create_scene_plan, save_scene_plan
 from app.tools.voice_asset_agent import generate_voice
 from config.settings import MAX_REVISION_ATTEMPTS
+from app.workflows.content_workflow_result import (
+    ContentWorkflowResult,
+    ContentWorkflowStatus,
+)
 
 
-def run_workflow(topic: str, niche: str = "tech") -> None:
-    """Plan, generate, evaluate, and revise content."""
+def execute_content_workflow(
+    topic: str,
+    niche: str = "tech",
+) -> ContentWorkflowResult:
+    """Execute content generation and return its business result."""
     if len(topic.strip()) < 5:
-        print("Error: Topic must contain at least 5 characters.")
-        return
+        raise ValueError(
+            "Topic must contain at least 5 characters."
+        )
     plan = plan_content(topic, niche)
 
     print("\nCONTENT PLAN:")
@@ -62,7 +70,10 @@ def run_workflow(topic: str, niche: str = "tech") -> None:
                 except (OSError, ValueError) as error:
                     print(f"Voice generation failed: {error}")
 
-            return
+            return ContentWorkflowResult(
+                status=ContentWorkflowStatus.APPROVED,
+                output_path=output_path,
+            )
 
         if issue_count < best_issue_count:
             best_script = script
@@ -88,6 +99,20 @@ def run_workflow(topic: str, niche: str = "tech") -> None:
         "NEEDS HUMAN REVIEW", remaining_issues
     )
     print(f"Saved output: {output_path}")
+    return ContentWorkflowResult(
+        status=ContentWorkflowStatus.NEEDS_HUMAN_REVIEW,
+        output_path=output_path,
+        quality_issues=tuple(remaining_issues),
+    )
+
+
+def run_workflow(topic: str, niche: str = "tech") -> None:
+    """Preserve the legacy content workflow entry point."""
+    if len(topic.strip()) < 5:
+        print("Error: Topic must contain at least 5 characters.")
+        return
+
+    execute_content_workflow(topic, niche)
 
 
 if __name__ == "__main__":

@@ -9,8 +9,9 @@ class TestContentWorkflow(unittest.TestCase):
     @patch("app.workflows.content_workflow.plan_content")
     def test_rejects_short_topic(self, mock_plan, mock_save):
         with patch("builtins.print") as mock_print:
-            run_workflow(" AI ")
+            result = run_workflow(" AI ")
 
+        self.assertIsNone(result)
         mock_plan.assert_not_called()
         mock_save.assert_not_called()
         mock_print.assert_called_once_with(
@@ -62,6 +63,22 @@ class TestContentWorkflow(unittest.TestCase):
             unittest.mock.ANY,
         )
 
+
+    @patch("app.workflows.content_workflow.execute_content_workflow")
+    def test_legacy_entry_point_returns_none(self, mock_execute):
+        with patch("builtins.print"):
+            result = run_workflow("AI for business", "tech")
+
+        self.assertIsNone(result)
+        mock_execute.assert_called_once_with("AI for business", "tech")
+
+    @patch("app.workflows.content_workflow.execute_content_workflow")
+    def test_legacy_entry_point_preserves_default_niche(self, mock_execute):
+        with patch("builtins.print"):
+            result = run_workflow("AI for business")
+
+        self.assertIsNone(result)
+        mock_execute.assert_called_once_with("AI for business", "tech")
 
     @patch("app.workflows.content_workflow.save_content")
     @patch("app.workflows.content_workflow.quality_check")
