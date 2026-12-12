@@ -154,6 +154,77 @@ class TestWorkflowResult(unittest.TestCase):
                 error="Unexpected error",
             )
 
+    def test_completed_workflow_rejects_failed_stage(self):
+        failed_stage = WorkflowStageResult(
+            stage_name="planning",
+            status=WorkflowStageStatus.FAILED,
+            error="Stage failed",
+        )
+
+        with self.assertRaises(ValueError):
+            WorkflowResult(
+                status=WorkflowStatus.COMPLETED,
+                stage_results=(failed_stage,),
+            )
+
+    def test_completed_workflow_rejects_non_terminal_stages(self):
+        for stage_status in (
+            WorkflowStageStatus.PENDING,
+            WorkflowStageStatus.IN_PROGRESS,
+        ):
+            with self.subTest(stage_status=stage_status):
+                stage = WorkflowStageResult(
+                    stage_name="planning",
+                    status=stage_status,
+                )
+
+                with self.assertRaises(ValueError):
+                    WorkflowResult(
+                        status=WorkflowStatus.COMPLETED,
+                        stage_results=(stage,),
+                    )
+
+    def test_failed_stage_requires_failed_workflow(self):
+        failed_stage = WorkflowStageResult(
+            stage_name="planning",
+            status=WorkflowStageStatus.FAILED,
+            error="Stage failed",
+        )
+
+        with self.assertRaises(ValueError):
+            WorkflowResult(
+                status=WorkflowStatus.PENDING,
+                stage_results=(failed_stage,),
+            )
+
+    def test_completed_workflow_accepts_skipped_stage(self):
+        skipped_stage = WorkflowStageResult(
+            stage_name="optional_review",
+            status=WorkflowStageStatus.SKIPPED,
+        )
+
+        result = WorkflowResult(
+            status=WorkflowStatus.COMPLETED,
+            stage_results=(skipped_stage,),
+        )
+
+        self.assertEqual(result.stage_results, (skipped_stage,))
+
+    def test_failed_workflow_accepts_completed_stages(self):
+        completed_stage = WorkflowStageResult(
+            stage_name="planning",
+            status=WorkflowStageStatus.COMPLETED,
+        )
+
+        result = WorkflowResult(
+            status=WorkflowStatus.FAILED,
+            stage_results=(completed_stage,),
+            error="Workflow-level failure",
+        )
+
+        self.assertEqual(result.status, WorkflowStatus.FAILED)
+        self.assertEqual(result.stage_results, (completed_stage,))
+
     def test_result_is_immutable(self):
         result = WorkflowResult(status=WorkflowStatus.PENDING)
 

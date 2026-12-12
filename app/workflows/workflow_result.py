@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from uuid import UUID, uuid4
 
 from app.workflows.workflow_stage_result import WorkflowStageResult
+from app.workflows.workflow_stage_status import WorkflowStageStatus
 from app.workflows.workflow_status import WorkflowStatus
 
 
@@ -44,6 +45,28 @@ class WorkflowResult:
             raise TypeError(
                 "Every stage result must be a WorkflowStageResult."
             )
+
+        if any(
+            result.status is WorkflowStageStatus.FAILED
+            for result in self.stage_results
+        ) and self.status is not WorkflowStatus.FAILED:
+            raise ValueError(
+                "A workflow with a failed stage must have FAILED status."
+            )
+
+        if self.status is WorkflowStatus.COMPLETED:
+            if any(
+                result.status
+                not in (
+                    WorkflowStageStatus.COMPLETED,
+                    WorkflowStageStatus.SKIPPED,
+                )
+                for result in self.stage_results
+            ):
+                raise ValueError(
+                    "A completed workflow may only contain completed "
+                    "or skipped stages."
+                )
 
         if self.error is not None:
             if not isinstance(self.error, str):
