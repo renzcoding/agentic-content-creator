@@ -29,6 +29,9 @@ from app.tasks.task_router import TaskRouter
 from app.workflows.task_backed_workflow_stage_handler import (
     TaskBackedWorkflowStageHandler,
 )
+from app.workflows.workflow_lifecycle_manager_factory import (
+    WorkflowLifecycleManagerFactory,
+)
 from app.workflows.workflow_orchestrator import WorkflowOrchestrator
 
 
@@ -57,6 +60,7 @@ class ApplicationContainer:
     task_application_service: TaskApplicationService
     task_backed_workflow_stage_handler: TaskBackedWorkflowStageHandler
     workflow_orchestrator: WorkflowOrchestrator
+    workflow_lifecycle_manager_factory: WorkflowLifecycleManagerFactory
 
 
 def create_application_container() -> ApplicationContainer:
@@ -120,6 +124,7 @@ def create_application_container() -> ApplicationContainer:
     task_backed_workflow_stage_handler = TaskBackedWorkflowStageHandler(
         task_application_service=task_application_service,
     )
+    workflow_lifecycle_manager_factory = WorkflowLifecycleManagerFactory()
     workflow_orchestrator = WorkflowOrchestrator(
         stage_handlers=(task_backed_workflow_stage_handler,),
     )
@@ -146,4 +151,5 @@ def create_application_container() -> ApplicationContainer:
             task_backed_workflow_stage_handler
         ),
         workflow_orchestrator=workflow_orchestrator,
+        workflow_lifecycle_manager_factory=workflow_lifecycle_manager_factory,
     )
