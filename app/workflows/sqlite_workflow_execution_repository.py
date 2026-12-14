@@ -255,6 +255,132 @@ class SQLiteWorkflowExecutionRepository(
                 ),
             )
 
+    def finalize_execution(
+        self,
+        execution: WorkflowExecution,
+        attempt: ExecutionAttempt,
+    ) -> None:
+        """Atomically finalize a workflow execution and its attempt."""
+        if not isinstance(execution, WorkflowExecution):
+            raise TypeError("Execution must be a WorkflowExecution.")
+
+        if not isinstance(attempt, ExecutionAttempt):
+            raise TypeError("Attempt must be an ExecutionAttempt.")
+
+        supported_statuses = {
+            WorkflowStatus.COMPLETED,
+            WorkflowStatus.FAILED,
+        }
+
+        if execution.status not in supported_statuses:
+            raise ValueError("Unsupported workflow finalization status.")
+
+        if attempt.status not in supported_statuses:
+            raise ValueError("Unsupported attempt finalization status.")
+
+        if execution.status is not attempt.status:
+            raise ValueError(
+                "Workflow and attempt finalization statuses must match."
+            )
+
+        if attempt.finished_at is None:
+            raise ValueError("Finalized attempt must have finished_at.")
+
+        if execution.updated_at != attempt.finished_at:
+            raise ValueError(
+                "Workflow updated_at must match attempt finished_at."
+            )
+
+        metadata_json = self._serialize_metadata(execution.metadata)
+
+        with self._connect() as connection:
+            persisted_execution = connection.execute(
+                """
+                SELECT status, created_at
+                FROM workflow_executions
+                WHERE workflow_id = ?
+                """,
+                (execution.workflow_id,),
+            ).fetchone()
+
+            if persisted_execution is None:
+                raise ValueError("Workflow execution does not exist.")
+
+            if persisted_execution[0] != WorkflowStatus.IN_PROGRESS.value:
+                raise ValueError(
+                    "Workflow execution must be IN_PROGRESS before finalization."
+                )
+
+            if (
+                self._deserialize_datetime(persisted_execution[1])
+                != execution.created_at
+            ):
+                raise ValueError(
+                    "Workflow execution created_at cannot be changed."
+                )
+
+            persisted_attempt = connection.execute(
+                """
+                SELECT workflow_id, attempt_number, status, started_at
+                FROM execution_attempts
+                WHERE execution_id = ?
+                """,
+                (attempt.execution_id,),
+            ).fetchone()
+
+            if persisted_attempt is None:
+                raise ValueError("Execution attempt does not exist.")
+
+            if persisted_attempt[0] != attempt.workflow_id:
+                raise ValueError("Attempt workflow_id cannot be changed.")
+
+            if persisted_attempt[1] != attempt.attempt_number:
+                raise ValueError("Attempt number cannot be changed.")
+
+            if (
+                self._deserialize_datetime(persisted_attempt[3])
+                != attempt.started_at
+            ):
+                raise ValueError("Attempt started_at cannot be changed.")
+
+            if persisted_attempt[2] != WorkflowStatus.IN_PROGRESS.value:
+                raise ValueError(
+                    "Execution attempt must be IN_PROGRESS before finalization."
+                )
+
+            if attempt.workflow_id != execution.workflow_id:
+                raise ValueError(
+                    "Workflow and attempt must belong to the same workflow."
+                )
+
+            connection.execute(
+                """
+                UPDATE workflow_executions
+                SET status = ?, updated_at = ?, metadata_json = ?
+                WHERE workflow_id = ?
+                """,
+                (
+                    execution.status.value,
+                    self._serialize_datetime(execution.updated_at),
+                    metadata_json,
+                    execution.workflow_id,
+                ),
+            )
+
+            connection.execute(
+                """
+                UPDATE execution_attempts
+                SET status = ?, finished_at = ?, error = ?
+                WHERE execution_id = ?
+                """,
+                (
+                    attempt.status.value,
+                    self._serialize_datetime(attempt.finished_at),
+                    attempt.error,
+                    attempt.execution_id,
+                ),
+            )
+
     def get_attempt_by_id(
         self,
         execution_id: str,
@@ -314,7 +440,7 @@ class SQLiteWorkflowExecutionRepository(
         with self._connect() as connection:
             existing = connection.execute(
                 """
-                SELECT stage_name
+                SELECT stage_name, started_at
                 FROM stage_execution_records
                 WHERE execution_id = ? AND stage_order = ?
                 """,
@@ -325,6 +451,12 @@ class SQLiteWorkflowExecutionRepository(
                 if existing[0] != record.stage_name:
                     raise ValueError(
                         "Stage name cannot change for an existing stage order."
+                    )
+
+                persisted_started_at = self._deserialize_datetime(existing[1])
+                if persisted_started_at != record.started_at:
+                    raise ValueError(
+                        "Stage started_at cannot change for an existing stage."
                     )
 
                 connection.execute(

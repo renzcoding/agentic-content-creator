@@ -358,6 +358,32 @@ class TestSQLiteWorkflowExecutionRepository(unittest.TestCase):
             completed.finished_at,
         )
 
+    def test_rejects_changed_stage_started_at(self):
+        from app.workflows.stage_execution_record import StageExecutionRecord
+        from app.workflows.workflow_stage_status import WorkflowStageStatus
+
+        self.prepare_attempt()
+        initial_record = self.create_stage_record()
+        self.repository.save_stage_record(initial_record)
+
+        conflicting = StageExecutionRecord(
+            execution_id=initial_record.execution_id,
+            stage_name=initial_record.stage_name,
+            stage_order=initial_record.stage_order,
+            status=WorkflowStageStatus.COMPLETED,
+            started_at=self.created_at + timedelta(seconds=30),
+            finished_at=self.created_at + timedelta(minutes=1),
+        )
+
+        with self.assertRaises(ValueError):
+            self.repository.save_stage_record(conflicting)
+
+        stored = self.repository.get_stage_records(
+            initial_record.execution_id
+        )[0]
+        self.assertEqual(stored.status, WorkflowStageStatus.IN_PROGRESS)
+        self.assertEqual(stored.started_at, initial_record.started_at)
+
     def test_rejects_stage_name_change_for_existing_stage_order(self):
         self.prepare_attempt()
         self.repository.save_stage_record(self.create_stage_record())
@@ -424,6 +450,312 @@ class TestSQLiteWorkflowExecutionRepository(unittest.TestCase):
         self.assertEqual(result.status, WorkflowStageStatus.FAILED)
         self.assertEqual(result.finished_at, finished_at)
         self.assertEqual(result.error, "Research stage failed.")
+
+
+    def test_finalizes_workflow_and_attempt_atomically(self):
+        self.repository.save(
+            self.create_execution(status=WorkflowStatus.IN_PROGRESS)
+        )
+        initial_attempt = self.create_attempt()
+        self.repository.save_attempt(initial_attempt)
+
+        finished_at = self.created_at + timedelta(minutes=2)
+        finalized_execution = self.create_execution(
+            status=WorkflowStatus.COMPLETED,
+            updated_at=finished_at,
+        )
+
+        from app.workflows.execution_attempt import ExecutionAttempt
+
+        finalized_attempt = ExecutionAttempt(
+            execution_id=initial_attempt.execution_id,
+            workflow_id=initial_attempt.workflow_id,
+            attempt_number=initial_attempt.attempt_number,
+            status=WorkflowStatus.COMPLETED,
+            started_at=initial_attempt.started_at,
+            finished_at=finished_at,
+        )
+
+        self.repository.finalize_execution(
+            finalized_execution,
+            finalized_attempt,
+        )
+
+        stored_execution = self.repository.get_by_id(self.workflow_id)
+        stored_attempt = self.repository.get_attempt_by_id(
+            initial_attempt.execution_id
+        )
+
+        self.assertEqual(stored_execution.status, WorkflowStatus.COMPLETED)
+        self.assertEqual(stored_execution.updated_at, finished_at)
+        self.assertEqual(stored_attempt.status, WorkflowStatus.COMPLETED)
+        self.assertEqual(stored_attempt.finished_at, finished_at)
+        self.assertEqual(
+            stored_attempt.execution_id,
+            initial_attempt.execution_id,
+        )
+
+    def test_rolls_back_workflow_finalization_when_attempt_update_fails(self):
+        self.repository.save(
+            self.create_execution(status=WorkflowStatus.IN_PROGRESS)
+        )
+        initial_attempt = self.create_attempt()
+        self.repository.save_attempt(initial_attempt)
+
+        finished_at = self.created_at + timedelta(minutes=2)
+        finalized_execution = self.create_execution(
+            status=WorkflowStatus.COMPLETED,
+            updated_at=finished_at,
+        )
+
+        from app.workflows.execution_attempt import ExecutionAttempt
+
+        finalized_attempt = ExecutionAttempt(
+            execution_id=initial_attempt.execution_id,
+            workflow_id=initial_attempt.workflow_id,
+            attempt_number=initial_attempt.attempt_number,
+            status=WorkflowStatus.COMPLETED,
+            started_at=initial_attempt.started_at,
+            finished_at=finished_at,
+        )
+
+        with self.repository._connect() as connection:
+            connection.execute(
+                """
+                CREATE TRIGGER reject_attempt_finalization
+                BEFORE UPDATE ON execution_attempts
+                BEGIN
+                    SELECT RAISE(ABORT, 'forced attempt update failure');
+                END;
+                """
+            )
+
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.repository.finalize_execution(
+                finalized_execution,
+                finalized_attempt,
+            )
+
+        stored_execution = self.repository.get_by_id(self.workflow_id)
+        stored_attempt = self.repository.get_attempt_by_id(
+            initial_attempt.execution_id
+        )
+
+        self.assertEqual(
+            stored_execution.status,
+            WorkflowStatus.IN_PROGRESS,
+        )
+        self.assertEqual(
+            stored_attempt.status,
+            WorkflowStatus.IN_PROGRESS,
+        )
+        self.assertIsNone(stored_attempt.finished_at)
+
+
+    def test_rejects_unsupported_workflow_finalization_status(self):
+        self.repository.save(
+            self.create_execution(status=WorkflowStatus.IN_PROGRESS)
+        )
+        initial_attempt = self.create_attempt()
+        self.repository.save_attempt(initial_attempt)
+
+        finished_at = self.created_at + timedelta(minutes=2)
+        finalized_execution = self.create_execution(
+            status=WorkflowStatus.CANCELLED,
+            updated_at=finished_at,
+        )
+
+        from app.workflows.execution_attempt import ExecutionAttempt
+
+        finalized_attempt = ExecutionAttempt(
+            execution_id=initial_attempt.execution_id,
+            workflow_id=initial_attempt.workflow_id,
+            attempt_number=initial_attempt.attempt_number,
+            status=WorkflowStatus.CANCELLED,
+            started_at=initial_attempt.started_at,
+            finished_at=finished_at,
+        )
+
+        with self.assertRaises(ValueError):
+            self.repository.finalize_execution(
+                finalized_execution,
+                finalized_attempt,
+            )
+
+        stored_execution = self.repository.get_by_id(self.workflow_id)
+        stored_attempt = self.repository.get_attempt_by_id(
+            initial_attempt.execution_id
+        )
+
+        self.assertEqual(stored_execution.status, WorkflowStatus.IN_PROGRESS)
+        self.assertEqual(stored_attempt.status, WorkflowStatus.IN_PROGRESS)
+
+    def test_rejects_mismatched_workflow_and_attempt_statuses(self):
+        self.repository.save(
+            self.create_execution(status=WorkflowStatus.IN_PROGRESS)
+        )
+        initial_attempt = self.create_attempt()
+        self.repository.save_attempt(initial_attempt)
+
+        finished_at = self.created_at + timedelta(minutes=2)
+        finalized_execution = self.create_execution(
+            status=WorkflowStatus.COMPLETED,
+            updated_at=finished_at,
+        )
+
+        from app.workflows.execution_attempt import ExecutionAttempt
+
+        finalized_attempt = ExecutionAttempt(
+            execution_id=initial_attempt.execution_id,
+            workflow_id=initial_attempt.workflow_id,
+            attempt_number=initial_attempt.attempt_number,
+            status=WorkflowStatus.FAILED,
+            started_at=initial_attempt.started_at,
+            finished_at=finished_at,
+            error="Execution failed.",
+        )
+
+        with self.assertRaises(ValueError):
+            self.repository.finalize_execution(
+                finalized_execution,
+                finalized_attempt,
+            )
+
+        stored_execution = self.repository.get_by_id(self.workflow_id)
+        stored_attempt = self.repository.get_attempt_by_id(
+            initial_attempt.execution_id
+        )
+
+        self.assertEqual(stored_execution.status, WorkflowStatus.IN_PROGRESS)
+        self.assertEqual(stored_attempt.status, WorkflowStatus.IN_PROGRESS)
+
+
+    def test_rejects_mismatched_finalization_timestamps(self):
+        from app.workflows.execution_attempt import ExecutionAttempt
+
+        self.repository.save(
+            self.create_execution(status=WorkflowStatus.IN_PROGRESS)
+        )
+        initial_attempt = self.create_attempt()
+        self.repository.save_attempt(initial_attempt)
+
+        finished_at = self.created_at + timedelta(minutes=2)
+        finalized_execution = self.create_execution(
+            status=WorkflowStatus.COMPLETED,
+            updated_at=finished_at + timedelta(seconds=1),
+        )
+        finalized_attempt = ExecutionAttempt(
+            execution_id=initial_attempt.execution_id,
+            workflow_id=initial_attempt.workflow_id,
+            attempt_number=initial_attempt.attempt_number,
+            status=WorkflowStatus.COMPLETED,
+            started_at=initial_attempt.started_at,
+            finished_at=finished_at,
+        )
+
+        with self.assertRaises(ValueError):
+            self.repository.finalize_execution(
+                finalized_execution,
+                finalized_attempt,
+            )
+
+        stored_execution = self.repository.get_by_id(self.workflow_id)
+        stored_attempt = self.repository.get_attempt_by_id(
+            initial_attempt.execution_id
+        )
+        self.assertEqual(stored_execution.status, WorkflowStatus.IN_PROGRESS)
+        self.assertEqual(stored_attempt.status, WorkflowStatus.IN_PROGRESS)
+
+    def test_rejects_finalization_for_missing_workflow(self):
+        from app.workflows.execution_attempt import ExecutionAttempt
+
+        initial_attempt = self.create_attempt()
+        finished_at = self.created_at + timedelta(minutes=2)
+
+        finalized_execution = self.create_execution(
+            workflow_id="42345678-1234-4234-8234-123456789abc",
+            status=WorkflowStatus.COMPLETED,
+            updated_at=finished_at,
+        )
+        finalized_attempt = ExecutionAttempt(
+            execution_id=initial_attempt.execution_id,
+            workflow_id=finalized_execution.workflow_id,
+            attempt_number=initial_attempt.attempt_number,
+            status=WorkflowStatus.COMPLETED,
+            started_at=initial_attempt.started_at,
+            finished_at=finished_at,
+        )
+
+        with self.assertRaises(ValueError):
+            self.repository.finalize_execution(
+                finalized_execution,
+                finalized_attempt,
+            )
+
+    def test_rejects_finalization_for_missing_attempt(self):
+        self.repository.save(
+            self.create_execution(status=WorkflowStatus.IN_PROGRESS)
+        )
+
+        from app.workflows.execution_attempt import ExecutionAttempt
+
+        finished_at = self.created_at + timedelta(minutes=2)
+        finalized_attempt = ExecutionAttempt(
+            execution_id="42345678-1234-4234-8234-123456789abc",
+            workflow_id=self.workflow_id,
+            attempt_number=1,
+            status=WorkflowStatus.COMPLETED,
+            started_at=self.created_at,
+            finished_at=finished_at,
+        )
+        finalized_execution = self.create_execution(
+            status=WorkflowStatus.COMPLETED,
+            updated_at=finished_at,
+        )
+
+        with self.assertRaises(ValueError):
+            self.repository.finalize_execution(
+                finalized_execution,
+                finalized_attempt,
+            )
+
+        stored_execution = self.repository.get_by_id(self.workflow_id)
+        self.assertEqual(stored_execution.status, WorkflowStatus.IN_PROGRESS)
+
+    def test_rejects_changed_attempt_started_at(self):
+        self.repository.save(
+            self.create_execution(status=WorkflowStatus.IN_PROGRESS)
+        )
+        initial_attempt = self.create_attempt()
+        self.repository.save_attempt(initial_attempt)
+
+        from app.workflows.execution_attempt import ExecutionAttempt
+
+        finished_at = self.created_at + timedelta(minutes=2)
+        finalized_attempt = ExecutionAttempt(
+            execution_id=initial_attempt.execution_id,
+            workflow_id=initial_attempt.workflow_id,
+            attempt_number=initial_attempt.attempt_number,
+            status=WorkflowStatus.COMPLETED,
+            started_at=self.created_at + timedelta(seconds=30),
+            finished_at=finished_at,
+        )
+        finalized_execution = self.create_execution(
+            status=WorkflowStatus.COMPLETED,
+            updated_at=finished_at,
+        )
+
+        with self.assertRaises(ValueError):
+            self.repository.finalize_execution(
+                finalized_execution,
+                finalized_attempt,
+            )
+
+        stored_attempt = self.repository.get_attempt_by_id(
+            initial_attempt.execution_id
+        )
+        self.assertEqual(stored_attempt.status, WorkflowStatus.IN_PROGRESS)
+        self.assertEqual(stored_attempt.started_at, initial_attempt.started_at)
 
 
 if __name__ == "__main__":

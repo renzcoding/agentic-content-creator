@@ -47,6 +47,15 @@ class BaseWorkflowExecutionRepository(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    def finalize_execution(
+        self,
+        execution: WorkflowExecution,
+        attempt: ExecutionAttempt,
+    ) -> None:
+        """Atomically finalize a workflow execution and its attempt."""
+        raise NotImplementedError
+
+    @abstractmethod
     def save_stage_record(self, record: StageExecutionRecord) -> None:
         """Insert or update a stage execution record."""
         raise NotImplementedError
