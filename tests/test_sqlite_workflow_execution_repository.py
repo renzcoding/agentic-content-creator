@@ -1,0 +1,430 @@
+"""Test SQLite workflow execution repository."""
+
+import sqlite3
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from app.workflows.sqlite_workflow_execution_repository import (
+    SQLiteWorkflowExecutionRepository,
+)
+from app.workflows.workflow_execution import WorkflowExecution
+from app.workflows.workflow_status import WorkflowStatus
+
+
+class TestSQLiteWorkflowExecutionRepository(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.database_path = Path(self.temp_dir.name) / "workflow.db"
+        self.repository = SQLiteWorkflowExecutionRepository(
+            str(self.database_path)
+        )
+        self.created_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        self.workflow_id = "12345678-1234-4234-8234-123456789abc"
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def create_execution(self, workflow_id=None, **kwargs):
+        created_at = kwargs.pop("created_at", self.created_at)
+        updated_at = kwargs.pop("updated_at", created_at)
+        return WorkflowExecution(
+            workflow_id=workflow_id or self.workflow_id,
+            created_at=created_at,
+            updated_at=updated_at,
+            **kwargs,
+        )
+
+    def test_creates_database_file(self):
+        self.assertTrue(self.database_path.exists())
+
+    def test_creates_required_tables(self):
+        with sqlite3.connect(self.database_path) as connection:
+            rows = connection.execute(
+                """
+                SELECT name FROM sqlite_master WHERE type = 'table'
+                """
+            ).fetchall()
+
+        table_names = {row[0] for row in rows}
+        self.assertTrue({
+            "workflow_executions",
+            "execution_attempts",
+            "stage_execution_records",
+        }.issubset(table_names))
+
+    def test_enables_foreign_keys_on_repository_connections(self):
+        with self.repository._connect() as connection:
+            result = connection.execute(
+                "PRAGMA foreign_keys"
+            ).fetchone()
+
+        self.assertEqual(result[0], 1)
+
+    def test_uses_independent_database_path(self):
+        self.assertNotEqual(
+            str(self.database_path),
+            "outputs/conversations.db",
+        )
+
+    def test_saves_and_retrieves_execution(self):
+        execution = self.create_execution(
+            metadata={"source": "test", "settings": {"mode": "local"}}
+        )
+
+        self.repository.save(execution)
+        result = self.repository.get_by_id(self.workflow_id)
+
+        self.assertEqual(result.workflow_id, execution.workflow_id)
+        self.assertEqual(result.status, execution.status)
+        self.assertEqual(result.created_at, execution.created_at)
+        self.assertEqual(result.updated_at, execution.updated_at)
+        self.assertEqual(result.metadata, execution.metadata)
+
+    def test_returns_none_for_missing_execution(self):
+        self.assertIsNone(
+            self.repository.get_by_id(self.workflow_id)
+        )
+
+    def test_updates_execution_without_changing_created_at(self):
+        execution = self.create_execution()
+        self.repository.save(execution)
+
+        execution.status = WorkflowStatus.IN_PROGRESS
+        execution.updated_at = self.created_at + timedelta(minutes=1)
+        execution.metadata["progress"] = "started"
+
+        self.repository.save(execution)
+        result = self.repository.get_by_id(self.workflow_id)
+
+        self.assertEqual(result.status, WorkflowStatus.IN_PROGRESS)
+        self.assertEqual(result.created_at, self.created_at)
+        self.assertEqual(result.updated_at, execution.updated_at)
+        self.assertEqual(result.metadata["progress"], "started")
+
+    def test_rejects_changed_created_at(self):
+        self.repository.save(self.create_execution())
+
+        changed_execution = self.create_execution(
+            created_at=self.created_at + timedelta(seconds=1)
+        )
+
+        with self.assertRaises(ValueError):
+            self.repository.save(changed_execution)
+
+    def test_rejects_non_json_metadata(self):
+        execution = self.create_execution(
+            metadata={"unsupported": object()}
+        )
+
+        with self.assertRaises(ValueError):
+            self.repository.save(execution)
+
+        self.assertIsNone(
+            self.repository.get_by_id(self.workflow_id)
+        )
+
+    def test_lists_executions_in_deterministic_order(self):
+        second_id = "22345678-1234-4234-8234-123456789abc"
+        first = self.create_execution(workflow_id=self.workflow_id)
+        second = self.create_execution(workflow_id=second_id)
+
+        self.repository.save(second)
+        self.repository.save(first)
+
+        results = self.repository.list_all()
+
+        self.assertEqual(
+            [item.workflow_id for item in results],
+            sorted([self.workflow_id, second_id]),
+        )
+
+
+    def create_attempt(
+        self,
+        attempt_number=1,
+        execution_id="32345678-1234-4234-8234-123456789abc",
+        workflow_id=None,
+        status=WorkflowStatus.IN_PROGRESS,
+        **kwargs,
+    ):
+        from app.workflows.execution_attempt import ExecutionAttempt
+
+        return ExecutionAttempt(
+            execution_id=execution_id,
+            workflow_id=workflow_id or self.workflow_id,
+            attempt_number=attempt_number,
+            status=status,
+            started_at=self.created_at,
+            **kwargs,
+        )
+
+    def test_saves_and_retrieves_execution_attempt(self):
+        from app.workflows.execution_attempt import ExecutionAttempt
+
+        self.repository.save(self.create_execution())
+        attempt = self.create_attempt()
+
+        self.repository.save_attempt(attempt)
+        result = self.repository.get_attempt_by_id(attempt.execution_id)
+
+        self.assertIsInstance(result, ExecutionAttempt)
+        self.assertEqual(result.execution_id, attempt.execution_id)
+        self.assertEqual(result.workflow_id, self.workflow_id)
+        self.assertEqual(result.attempt_number, 1)
+        self.assertEqual(result.status, WorkflowStatus.IN_PROGRESS)
+        self.assertEqual(result.started_at, self.created_at)
+
+    def test_returns_none_for_missing_attempt(self):
+        self.assertIsNone(
+            self.repository.get_attempt_by_id(
+                "42345678-1234-4234-8234-123456789abc"
+            )
+        )
+
+    def test_rejects_attempt_for_missing_workflow(self):
+        attempt = self.create_attempt(
+            workflow_id="52345678-1234-4234-8234-123456789abc"
+        )
+
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.repository.save_attempt(attempt)
+
+    def test_rejects_duplicate_attempt_execution_id(self):
+        self.repository.save(self.create_execution())
+        attempt = self.create_attempt()
+        self.repository.save_attempt(attempt)
+
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.repository.save_attempt(attempt)
+
+    def test_rejects_duplicate_attempt_number_for_workflow(self):
+        self.repository.save(self.create_execution())
+        self.repository.save_attempt(self.create_attempt())
+
+        duplicate = self.create_attempt(
+            execution_id="62345678-1234-4234-8234-123456789abc"
+        )
+
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.repository.save_attempt(duplicate)
+
+    def test_allows_same_attempt_number_for_different_workflows(self):
+        second_workflow_id = "22345678-1234-4234-8234-123456789abc"
+        self.repository.save(self.create_execution())
+        self.repository.save(
+            self.create_execution(workflow_id=second_workflow_id)
+        )
+
+        self.repository.save_attempt(self.create_attempt())
+        second_attempt = self.create_attempt(
+            execution_id="62345678-1234-4234-8234-123456789abc",
+            workflow_id=second_workflow_id,
+        )
+        self.repository.save_attempt(second_attempt)
+
+        self.assertEqual(
+            self.repository.get_attempt_by_id(
+                second_attempt.execution_id
+            ).workflow_id,
+            second_workflow_id,
+        )
+
+    def test_lists_attempts_by_attempt_number(self):
+        self.repository.save(self.create_execution())
+
+        second = self.create_attempt(
+            attempt_number=2,
+            execution_id="62345678-1234-4234-8234-123456789abc",
+        )
+        first = self.create_attempt()
+
+        self.repository.save_attempt(second)
+        self.repository.save_attempt(first)
+
+        results = self.repository.get_attempts(self.workflow_id)
+
+        self.assertEqual(
+            [item.attempt_number for item in results],
+            [1, 2],
+        )
+
+    def test_returns_empty_attempt_list_for_unknown_workflow(self):
+        self.assertEqual(
+            self.repository.get_attempts(self.workflow_id),
+            [],
+        )
+
+    def test_persists_failed_attempt_error_and_finished_at(self):
+        from app.workflows.execution_attempt import ExecutionAttempt
+
+        self.repository.save(self.create_execution())
+        finished_at = self.created_at + timedelta(minutes=2)
+        attempt = self.create_attempt(
+            status=WorkflowStatus.FAILED,
+            finished_at=finished_at,
+            error="Stage execution failed.",
+        )
+
+        self.repository.save_attempt(attempt)
+        result = self.repository.get_attempt_by_id(attempt.execution_id)
+
+        self.assertEqual(result.status, WorkflowStatus.FAILED)
+        self.assertEqual(result.finished_at, finished_at)
+        self.assertEqual(result.error, "Stage execution failed.")
+
+
+    def create_stage_record(
+        self,
+        execution_id="32345678-1234-4234-8234-123456789abc",
+        stage_name="research",
+        stage_order=1,
+        status=None,
+        **kwargs,
+    ):
+        from app.workflows.stage_execution_record import StageExecutionRecord
+        from app.workflows.workflow_stage_status import WorkflowStageStatus
+
+        return StageExecutionRecord(
+            execution_id=execution_id,
+            stage_name=stage_name,
+            stage_order=stage_order,
+            status=status or WorkflowStageStatus.IN_PROGRESS,
+            started_at=self.created_at,
+            **kwargs,
+        )
+
+    def prepare_attempt(self):
+        self.repository.save(self.create_execution())
+        self.repository.save_attempt(self.create_attempt())
+
+    def test_saves_and_retrieves_stage_record(self):
+        from app.workflows.stage_execution_record import StageExecutionRecord
+
+        self.prepare_attempt()
+        record = self.create_stage_record()
+
+        self.repository.save_stage_record(record)
+        results = self.repository.get_stage_records(
+            record.execution_id
+        )
+
+        self.assertEqual(len(results), 1)
+        self.assertIsInstance(results[0], StageExecutionRecord)
+        self.assertEqual(results[0].execution_id, record.execution_id)
+        self.assertEqual(results[0].stage_name, "research")
+        self.assertEqual(results[0].stage_order, 1)
+        self.assertEqual(results[0].status.value, "in_progress")
+        self.assertEqual(results[0].started_at, self.created_at)
+
+    def test_returns_empty_stage_records_for_unknown_attempt(self):
+        self.assertEqual(
+            self.repository.get_stage_records(
+                "42345678-1234-4234-8234-123456789abc"
+            ),
+            [],
+        )
+
+    def test_rejects_stage_record_for_missing_attempt(self):
+        record = self.create_stage_record(
+            execution_id="42345678-1234-4234-8234-123456789abc"
+        )
+
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.repository.save_stage_record(record)
+
+    def test_updates_stage_record_status_without_changing_identity(self):
+        from app.workflows.workflow_stage_status import WorkflowStageStatus
+
+        self.prepare_attempt()
+        record = self.create_stage_record()
+        self.repository.save_stage_record(record)
+
+        completed = self.create_stage_record(
+            status=WorkflowStageStatus.COMPLETED,
+            finished_at=self.created_at + timedelta(minutes=1),
+        )
+        self.repository.save_stage_record(completed)
+
+        results = self.repository.get_stage_records(record.execution_id)
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0].stage_name, "research")
+        self.assertEqual(results[0].stage_order, 1)
+        self.assertEqual(results[0].status, WorkflowStageStatus.COMPLETED)
+        self.assertEqual(
+            results[0].finished_at,
+            completed.finished_at,
+        )
+
+    def test_rejects_stage_name_change_for_existing_stage_order(self):
+        self.prepare_attempt()
+        self.repository.save_stage_record(self.create_stage_record())
+
+        conflicting = self.create_stage_record(
+            stage_name="content_generation"
+        )
+
+        with self.assertRaises(ValueError):
+            self.repository.save_stage_record(conflicting)
+
+    def test_rejects_stage_order_change_for_existing_stage_name(self):
+        self.prepare_attempt()
+        self.repository.save_stage_record(self.create_stage_record())
+
+        conflicting = self.create_stage_record(stage_order=2)
+
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.repository.save_stage_record(conflicting)
+
+    def test_rejects_duplicate_stage_name_at_different_order(self):
+        self.prepare_attempt()
+        self.repository.save_stage_record(self.create_stage_record())
+
+        duplicate = self.create_stage_record(stage_order=2)
+
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.repository.save_stage_record(duplicate)
+
+    def test_lists_stage_records_by_stage_order(self):
+        self.prepare_attempt()
+        second = self.create_stage_record(
+            stage_name="generation",
+            stage_order=2,
+        )
+        first = self.create_stage_record()
+
+        self.repository.save_stage_record(second)
+        self.repository.save_stage_record(first)
+
+        results = self.repository.get_stage_records(
+            first.execution_id
+        )
+
+        self.assertEqual(
+            [record.stage_order for record in results],
+            [1, 2],
+        )
+
+    def test_persists_failed_stage_error_and_finished_at(self):
+        from app.workflows.workflow_stage_status import WorkflowStageStatus
+
+        self.prepare_attempt()
+        finished_at = self.created_at + timedelta(minutes=2)
+        record = self.create_stage_record(
+            status=WorkflowStageStatus.FAILED,
+            finished_at=finished_at,
+            error="Research stage failed.",
+        )
+
+        self.repository.save_stage_record(record)
+        result = self.repository.get_stage_records(record.execution_id)[0]
+
+        self.assertEqual(result.status, WorkflowStageStatus.FAILED)
+        self.assertEqual(result.finished_at, finished_at)
+        self.assertEqual(result.error, "Research stage failed.")
+
+
+if __name__ == "__main__":
+    unittest.main()

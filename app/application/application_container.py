@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from config.settings import WORKFLOW_SQLITE_PATH
+
 from app.application.content_workflow_service import ContentWorkflowService
 from app.application.task_application_service import TaskApplicationService
 
@@ -38,6 +40,9 @@ from app.workflows.workflow_lifecycle_manager_factory import (
     WorkflowLifecycleManagerFactory,
 )
 from app.workflows.workflow_orchestrator import WorkflowOrchestrator
+from app.workflows.sqlite_workflow_execution_repository import (
+    SQLiteWorkflowExecutionRepository,
+)
 
 
 @dataclass(frozen=True)
@@ -69,6 +74,7 @@ class ApplicationContainer:
     task_backed_workflow_stage_handler: TaskBackedWorkflowStageHandler
     workflow_orchestrator: WorkflowOrchestrator
     workflow_lifecycle_manager_factory: WorkflowLifecycleManagerFactory
+    workflow_execution_repository: SQLiteWorkflowExecutionRepository
 
 
 def create_application_container() -> ApplicationContainer:
@@ -140,6 +146,10 @@ def create_application_container() -> ApplicationContainer:
         task_application_service=task_application_service,
     )
     workflow_lifecycle_manager_factory = WorkflowLifecycleManagerFactory()
+    workflow_execution_repository = SQLiteWorkflowExecutionRepository(
+        database_path=WORKFLOW_SQLITE_PATH,
+    )
+
     workflow_orchestrator = WorkflowOrchestrator(
         stage_handlers=(task_backed_workflow_stage_handler,),
         lifecycle_manager_factory=workflow_lifecycle_manager_factory,
@@ -170,4 +180,5 @@ def create_application_container() -> ApplicationContainer:
         ),
         workflow_orchestrator=workflow_orchestrator,
         workflow_lifecycle_manager_factory=workflow_lifecycle_manager_factory,
+        workflow_execution_repository=workflow_execution_repository,
     )

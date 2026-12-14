@@ -1,0 +1,395 @@
+"""SQLite persistence adapter for workflow execution records."""
+
+import json
+import sqlite3
+from contextlib import closing, contextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Iterator
+
+from app.workflows.base_workflow_execution_repository import (
+    BaseWorkflowExecutionRepository,
+)
+from app.workflows.execution_attempt import ExecutionAttempt
+from app.workflows.stage_execution_record import StageExecutionRecord
+from app.workflows.workflow_execution import WorkflowExecution
+from app.workflows.workflow_stage_status import WorkflowStageStatus
+from app.workflows.workflow_status import WorkflowStatus
+
+
+class SQLiteWorkflowExecutionRepository(
+    BaseWorkflowExecutionRepository
+):
+    """Persist workflow executions and their records in SQLite."""
+
+    def __init__(
+        self,
+        database_path: str = "outputs/workflow_executions.db",
+    ) -> None:
+        """Initialize the database and create its schema."""
+        self.database_path = Path(database_path)
+        self.database_path.parent.mkdir(parents=True, exist_ok=True)
+
+        with self._connect() as connection:
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS workflow_executions (
+                    workflow_id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    metadata_json TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS execution_attempts (
+                    execution_id TEXT PRIMARY KEY,
+                    workflow_id TEXT NOT NULL,
+                    attempt_number INTEGER NOT NULL,
+                    status TEXT NOT NULL,
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT,
+                    error TEXT,
+                    FOREIGN KEY (workflow_id)
+                        REFERENCES workflow_executions(workflow_id),
+                    UNIQUE (workflow_id, attempt_number)
+                );
+
+                CREATE TABLE IF NOT EXISTS stage_execution_records (
+                    id INTEGER PRIMARY KEY,
+                    execution_id TEXT NOT NULL,
+                    stage_name TEXT NOT NULL,
+                    stage_order INTEGER NOT NULL,
+                    status TEXT NOT NULL,
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT,
+                    error TEXT,
+                    FOREIGN KEY (execution_id)
+                        REFERENCES execution_attempts(execution_id),
+                    UNIQUE (execution_id, stage_order),
+                    UNIQUE (execution_id, stage_name)
+                );
+                """
+            )
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        """Open a connection with foreign-key enforcement enabled."""
+        with closing(sqlite3.connect(self.database_path)) as connection:
+            connection.execute("PRAGMA foreign_keys = ON")
+            with connection:
+                yield connection
+
+    @staticmethod
+    def _serialize_datetime(value: datetime) -> str:
+        """Serialize a timezone-aware datetime as ISO 8601."""
+        return value.isoformat()
+
+    @staticmethod
+    def _deserialize_datetime(value: str) -> datetime:
+        """Deserialize an ISO 8601 datetime."""
+        return datetime.fromisoformat(value)
+
+    @staticmethod
+    def _serialize_metadata(metadata: dict[str, object]) -> str:
+        """Serialize JSON-compatible metadata."""
+        try:
+            return json.dumps(
+                metadata,
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+        except (TypeError, ValueError) as error:
+            raise ValueError(
+                "Workflow metadata must contain only JSON-compatible values."
+            ) from error
+
+    @staticmethod
+    def _deserialize_metadata(value: str) -> dict[str, object]:
+        """Deserialize workflow metadata."""
+        metadata = json.loads(value)
+        if not isinstance(metadata, dict):
+            raise ValueError("Persisted workflow metadata must be a dictionary.")
+        return metadata
+
+    @classmethod
+    def _execution_from_row(cls, row: tuple) -> WorkflowExecution:
+        """Reconstruct a workflow execution from a database row."""
+        return WorkflowExecution(
+            workflow_id=row[0],
+            status=WorkflowStatus(row[1]),
+            created_at=cls._deserialize_datetime(row[2]),
+            updated_at=cls._deserialize_datetime(row[3]),
+            metadata=cls._deserialize_metadata(row[4]),
+        )
+
+    def save(self, execution: WorkflowExecution) -> None:
+        """Insert or update a workflow execution."""
+        metadata_json = self._serialize_metadata(execution.metadata)
+
+        with self._connect() as connection:
+            existing = connection.execute(
+                """
+                SELECT created_at
+                FROM workflow_executions
+                WHERE workflow_id = ?
+                """,
+                (execution.workflow_id,),
+            ).fetchone()
+
+            if existing is None:
+                connection.execute(
+                    """
+                    INSERT INTO workflow_executions (
+                        workflow_id, status, created_at,
+                        updated_at, metadata_json
+                    )
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        execution.workflow_id,
+                        execution.status.value,
+                        self._serialize_datetime(execution.created_at),
+                        self._serialize_datetime(execution.updated_at),
+                        metadata_json,
+                    ),
+                )
+                return
+
+            persisted_created_at = self._deserialize_datetime(existing[0])
+            if persisted_created_at != execution.created_at:
+                raise ValueError(
+                    "Workflow execution created_at cannot be changed."
+                )
+
+            connection.execute(
+                """
+                UPDATE workflow_executions
+                SET status = ?, updated_at = ?, metadata_json = ?
+                WHERE workflow_id = ?
+                """,
+                (
+                    execution.status.value,
+                    self._serialize_datetime(execution.updated_at),
+                    metadata_json,
+                    execution.workflow_id,
+                ),
+            )
+
+    def get_by_id(self, workflow_id: str) -> WorkflowExecution | None:
+        """Retrieve a workflow execution by its identifier."""
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT workflow_id, status, created_at,
+                       updated_at, metadata_json
+                FROM workflow_executions
+                WHERE workflow_id = ?
+                """,
+                (workflow_id,),
+            ).fetchone()
+
+        if row is None:
+            return None
+
+        return self._execution_from_row(row)
+
+    def list_all(self) -> list[WorkflowExecution]:
+        """Return all workflow executions in deterministic order."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT workflow_id, status, created_at,
+                       updated_at, metadata_json
+                FROM workflow_executions
+                ORDER BY created_at ASC, workflow_id ASC
+                """
+            ).fetchall()
+
+        return [self._execution_from_row(row) for row in rows]
+
+    @classmethod
+    def _attempt_from_row(cls, row: tuple) -> ExecutionAttempt:
+        """Reconstruct an execution attempt from a database row."""
+        return ExecutionAttempt(
+            execution_id=row[0],
+            workflow_id=row[1],
+            attempt_number=row[2],
+            status=WorkflowStatus(row[3]),
+            started_at=cls._deserialize_datetime(row[4]),
+            finished_at=(
+                cls._deserialize_datetime(row[5])
+                if row[5] is not None
+                else None
+            ),
+            error=row[6],
+        )
+
+    def save_attempt(self, attempt: ExecutionAttempt) -> None:
+        """Insert a new immutable execution attempt."""
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO execution_attempts (
+                    execution_id,
+                    workflow_id,
+                    attempt_number,
+                    status,
+                    started_at,
+                    finished_at,
+                    error
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    attempt.execution_id,
+                    attempt.workflow_id,
+                    attempt.attempt_number,
+                    attempt.status.value,
+                    self._serialize_datetime(attempt.started_at),
+                    (
+                        self._serialize_datetime(attempt.finished_at)
+                        if attempt.finished_at is not None
+                        else None
+                    ),
+                    attempt.error,
+                ),
+            )
+
+    def get_attempt_by_id(
+        self,
+        execution_id: str,
+    ) -> ExecutionAttempt | None:
+        """Retrieve an execution attempt by its identity."""
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT execution_id, workflow_id, attempt_number,
+                       status, started_at, finished_at, error
+                FROM execution_attempts
+                WHERE execution_id = ?
+                """,
+                (execution_id,),
+            ).fetchone()
+
+        if row is None:
+            return None
+
+        return self._attempt_from_row(row)
+
+    def get_attempts(self, workflow_id: str) -> list[ExecutionAttempt]:
+        """Return attempts belonging to a workflow execution."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT execution_id, workflow_id, attempt_number,
+                       status, started_at, finished_at, error
+                FROM execution_attempts
+                WHERE workflow_id = ?
+                ORDER BY attempt_number ASC
+                """,
+                (workflow_id,),
+            ).fetchall()
+
+        return [self._attempt_from_row(row) for row in rows]
+
+    @classmethod
+    def _stage_record_from_row(cls, row: tuple) -> StageExecutionRecord:
+        """Reconstruct a stage execution record from a database row."""
+        return StageExecutionRecord(
+            execution_id=row[0],
+            stage_name=row[1],
+            stage_order=row[2],
+            status=WorkflowStageStatus(row[3]),
+            started_at=cls._deserialize_datetime(row[4]),
+            finished_at=(
+                cls._deserialize_datetime(row[5])
+                if row[5] is not None
+                else None
+            ),
+            error=row[6],
+        )
+
+    def save_stage_record(self, record: StageExecutionRecord) -> None:
+        """Insert or update a stage record without changing its identity."""
+        with self._connect() as connection:
+            existing = connection.execute(
+                """
+                SELECT stage_name
+                FROM stage_execution_records
+                WHERE execution_id = ? AND stage_order = ?
+                """,
+                (record.execution_id, record.stage_order),
+            ).fetchone()
+
+            if existing is not None:
+                if existing[0] != record.stage_name:
+                    raise ValueError(
+                        "Stage name cannot change for an existing stage order."
+                    )
+
+                connection.execute(
+                    """
+                    UPDATE stage_execution_records
+                    SET status = ?, finished_at = ?, error = ?
+                    WHERE execution_id = ? AND stage_order = ?
+                    """,
+                    (
+                        record.status.value,
+                        (
+                            self._serialize_datetime(record.finished_at)
+                            if record.finished_at is not None
+                            else None
+                        ),
+                        record.error,
+                        record.execution_id,
+                        record.stage_order,
+                    ),
+                )
+                return
+
+            connection.execute(
+                """
+                INSERT INTO stage_execution_records (
+                    execution_id,
+                    stage_name,
+                    stage_order,
+                    status,
+                    started_at,
+                    finished_at,
+                    error
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record.execution_id,
+                    record.stage_name,
+                    record.stage_order,
+                    record.status.value,
+                    self._serialize_datetime(record.started_at),
+                    (
+                        self._serialize_datetime(record.finished_at)
+                        if record.finished_at is not None
+                        else None
+                    ),
+                    record.error,
+                ),
+            )
+
+    def get_stage_records(
+        self,
+        execution_id: str,
+    ) -> list[StageExecutionRecord]:
+        """Return stage records belonging to an execution attempt."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT execution_id, stage_name, stage_order,
+                       status, started_at, finished_at, error
+                FROM stage_execution_records
+                WHERE execution_id = ?
+                ORDER BY stage_order ASC
+                """,
+                (execution_id,),
+            ).fetchall()
+
+        return [self._stage_record_from_row(row) for row in rows]

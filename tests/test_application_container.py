@@ -312,6 +312,27 @@ class TestApplicationContainer(unittest.TestCase):
             second.content_workflow_stage_handler,
         )
 
+    def test_container_exposes_workflow_execution_repository(self):
+        from app.workflows.sqlite_workflow_execution_repository import (
+            SQLiteWorkflowExecutionRepository,
+        )
+
+        container = create_application_container()
+
+        self.assertIsInstance(
+            container.workflow_execution_repository,
+            SQLiteWorkflowExecutionRepository,
+        )
+
+    def test_each_container_has_independent_workflow_execution_repository(self):
+        first = create_application_container()
+        second = create_application_container()
+
+        self.assertIsNot(
+            first.workflow_execution_repository,
+            second.workflow_execution_repository,
+        )
+
     def test_container_dependency_references_are_immutable(self):
         container = create_application_container()
 
