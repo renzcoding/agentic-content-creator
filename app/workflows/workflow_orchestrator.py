@@ -1,8 +1,12 @@
 """Orchestrate sequential workflow stage execution."""
 
 from collections.abc import Iterable
+from datetime import datetime, timezone
 
 from app.workflows.workflow_context import WorkflowContext
+from app.workflows.workflow_execution_observer import (
+    WorkflowExecutionObserver,
+)
 from app.workflows.workflow_lifecycle_manager_factory import (
     WorkflowLifecycleManagerFactory,
 )
@@ -78,6 +82,7 @@ class WorkflowOrchestrator:
     def execute(
         self,
         context: WorkflowContext | None = None,
+        observer: WorkflowExecutionObserver | None = None,
     ) -> WorkflowResult:
         """Execute all stages sequentially using one shared context."""
         if context is None:
@@ -85,34 +90,92 @@ class WorkflowOrchestrator:
         elif not isinstance(context, WorkflowContext):
             raise TypeError("Context must be a WorkflowContext or None.")
 
+        if observer is not None:
+            if not isinstance(observer, WorkflowExecutionObserver):
+                raise TypeError(
+                    "Observer must implement WorkflowExecutionObserver."
+                )
+
+            if self._lifecycle_manager_factory is None:
+                raise ValueError(
+                    "An observer requires a configured lifecycle manager factory."
+                )
+
         lifecycle_manager = (
             self._lifecycle_manager_factory.create(context)
             if self._lifecycle_manager_factory is not None
             else None
         )
+
+        if observer is not None:
+            observer.on_workflow_created(
+                context.workflow_id,
+                lifecycle_manager.created_at,
+            )
+
         if lifecycle_manager is not None:
             lifecycle_manager.start()
 
+        if observer is not None:
+            observer.on_workflow_started(
+                context.workflow_id,
+                lifecycle_manager.updated_at,
+            )
+
         stage_results: list[WorkflowStageResult] = []
 
-        for handler, stage_name in self._stage_handlers:
+        for stage_order, (handler, stage_name) in enumerate(
+            self._stage_handlers,
+            start=1,
+        ):
+            stage_started_at = (
+                datetime.now(timezone.utc)
+                if observer is not None
+                else None
+            )
+
+            if observer is not None:
+                observer.on_stage_started(
+                    stage_name,
+                    stage_order,
+                    stage_started_at,
+                )
 
             try:
                 output = handler.execute(context)
             except Exception as exc:
-                error = str(exc).strip() or type(exc).__name__
+                stage_error = str(exc).strip() or type(exc).__name__
+                stage_finished_at = (
+                    datetime.now(timezone.utc)
+                    if observer is not None
+                    else None
+                )
 
                 stage_results.append(
                     WorkflowStageResult(
                         stage_name=stage_name,
                         status=WorkflowStageStatus.FAILED,
-                        error=error,
+                        error=stage_error,
                     )
                 )
 
-                result_error = f"Stage '{stage_name}' failed: {error}"
+                result_error = f"Stage '{stage_name}' failed: {stage_error}"
+
                 if lifecycle_manager is not None:
                     lifecycle_manager.fail(result_error)
+
+                if observer is not None:
+                    observer.on_stage_failed(
+                        stage_name,
+                        stage_order,
+                        stage_finished_at,
+                        stage_error,
+                    )
+                    observer.on_workflow_failed(
+                        context.workflow_id,
+                        lifecycle_manager.updated_at,
+                        result_error,
+                    )
 
                 return WorkflowResult(
                     workflow_id=context.workflow_id,
@@ -123,19 +186,40 @@ class WorkflowOrchestrator:
 
             if isinstance(output, WorkflowStageOutcome):
                 if output.status is WorkflowStageStatus.FAILED:
+                    stage_error = output.error
+                    stage_finished_at = (
+                        datetime.now(timezone.utc)
+                        if observer is not None
+                        else None
+                    )
+
                     stage_results.append(
                         WorkflowStageResult(
                             stage_name=stage_name,
                             status=WorkflowStageStatus.FAILED,
-                            error=output.error,
+                            error=stage_error,
                         )
                     )
 
                     result_error = (
-                        f"Stage '{stage_name}' failed: {output.error}"
+                        f"Stage '{stage_name}' failed: {stage_error}"
                     )
+
                     if lifecycle_manager is not None:
                         lifecycle_manager.fail(result_error)
+
+                    if observer is not None:
+                        observer.on_stage_failed(
+                            stage_name,
+                            stage_order,
+                            stage_finished_at,
+                            stage_error,
+                        )
+                        observer.on_workflow_failed(
+                            context.workflow_id,
+                            lifecycle_manager.updated_at,
+                            result_error,
+                        )
 
                     return WorkflowResult(
                         workflow_id=context.workflow_id,
@@ -156,8 +240,21 @@ class WorkflowOrchestrator:
                 )
             )
 
+            if observer is not None:
+                observer.on_stage_completed(
+                    stage_name,
+                    stage_order,
+                    datetime.now(timezone.utc),
+                )
+
         if lifecycle_manager is not None:
             lifecycle_manager.complete()
+
+        if observer is not None:
+            observer.on_workflow_completed(
+                context.workflow_id,
+                lifecycle_manager.updated_at,
+            )
 
         return WorkflowResult(
             workflow_id=context.workflow_id,

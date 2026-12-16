@@ -333,6 +333,38 @@ class TestApplicationContainer(unittest.TestCase):
             second.workflow_execution_repository,
         )
 
+    def test_workflow_execution_persistence_service_uses_shared_dependencies(self):
+        from app.application import WorkflowExecutionPersistenceService
+
+        container = create_application_container()
+        service = container.workflow_execution_persistence_service
+
+        self.assertIsInstance(
+            service,
+            WorkflowExecutionPersistenceService,
+        )
+        self.assertIs(
+            service._workflow_orchestrator,
+            container.workflow_orchestrator,
+        )
+        self.assertIs(
+            service._workflow_execution_repository,
+            container.workflow_execution_repository,
+        )
+
+    def test_each_container_has_independent_workflow_execution_persistence_service(self):
+        first = create_application_container()
+        second = create_application_container()
+
+        self.assertIsNot(
+            first.workflow_execution_persistence_service,
+            second.workflow_execution_persistence_service,
+        )
+        self.assertIsNot(
+            first.workflow_execution_persistence_service._workflow_orchestrator,
+            second.workflow_execution_persistence_service._workflow_orchestrator,
+        )
+
     def test_container_dependency_references_are_immutable(self):
         container = create_application_container()
 

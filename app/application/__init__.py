@@ -2,11 +2,15 @@
 
 from app.application.content_workflow_service import ContentWorkflowService
 from app.application.task_application_service import TaskApplicationService
+from app.application.workflow_execution_persistence_service import (
+    WorkflowExecutionPersistenceService,
+)
 
 __all__ = [
     "ApplicationContainer",
     "ContentWorkflowService",
     "TaskApplicationService",
+    "WorkflowExecutionPersistenceService",
     "create_application_container",
 ]
 

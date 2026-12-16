@@ -1,4 +1,5 @@
 import unittest
+from datetime import datetime, timezone
 
 from app.workflows.workflow_lifecycle_manager import WorkflowLifecycleManager
 
@@ -80,6 +81,60 @@ class FailingWorkflowLifecycleManagerFactory(
             self.failure,
         )
         return self.manager
+
+
+class RecordingWorkflowExecutionObserver:
+    def __init__(self):
+        self.events = []
+
+    def _record(self, event, *args):
+        self.events.append((event, *args))
+
+    def on_workflow_created(self, workflow_id, created_at):
+        self._record("workflow_created", workflow_id, created_at)
+
+    def on_workflow_started(self, workflow_id, started_at):
+        self._record("workflow_started", workflow_id, started_at)
+
+    def on_stage_started(self, stage_name, stage_order, started_at):
+        self._record("stage_started", stage_name, stage_order, started_at)
+
+    def on_stage_completed(self, stage_name, stage_order, finished_at):
+        self._record("stage_completed", stage_name, stage_order, finished_at)
+
+    def on_stage_failed(self, stage_name, stage_order, finished_at, error):
+        self._record(
+            "stage_failed",
+            stage_name,
+            stage_order,
+            finished_at,
+            error,
+        )
+
+    def on_workflow_completed(self, workflow_id, finished_at):
+        self._record("workflow_completed", workflow_id, finished_at)
+
+    def on_workflow_failed(self, workflow_id, finished_at, error):
+        self._record(
+            "workflow_failed",
+            workflow_id,
+            finished_at,
+            error,
+        )
+
+
+class FailingWorkflowExecutionObserver(
+    RecordingWorkflowExecutionObserver
+):
+    def __init__(self, failing_event, error):
+        super().__init__()
+        self.failing_event = failing_event
+        self.failure = error
+
+    def _record(self, event, *args):
+        if event == self.failing_event:
+            raise self.failure
+        super()._record(event, *args)
 
 
 class TestWorkflowOrchestrator(unittest.TestCase):
@@ -536,6 +591,261 @@ class TestWorkflowOrchestrator(unittest.TestCase):
         self.assertIs(raised.exception, error)
         self.assertEqual(len(executions), 1)
         self.assertIs(factory.manager.status, WorkflowStatus.IN_PROGRESS)
+
+
+    def test_observer_records_successful_workflow_lifecycle(self):
+        factory = RecordingWorkflowLifecycleManagerFactory()
+        observer = RecordingWorkflowExecutionObserver()
+        context = WorkflowContext()
+        orchestrator = WorkflowOrchestrator(
+            [
+                ExampleHandler("planning", lambda current: "plan"),
+                ExampleHandler("generation", lambda current: "script"),
+            ],
+            lifecycle_manager_factory=factory,
+        )
+
+        result = orchestrator.execute(context, observer)
+
+        self.assertIs(result.status, WorkflowStatus.COMPLETED)
+        self.assertEqual(
+            [event[0] for event in observer.events],
+            [
+                "workflow_created",
+                "workflow_started",
+                "stage_started",
+                "stage_completed",
+                "stage_started",
+                "stage_completed",
+                "workflow_completed",
+            ],
+        )
+        self.assertEqual(
+            observer.events[0][1],
+            context.workflow_id,
+        )
+        self.assertEqual(
+            observer.events[1][1],
+            context.workflow_id,
+        )
+        self.assertEqual(
+            observer.events[2][1:3],
+            ("planning", 1),
+        )
+        self.assertEqual(
+            observer.events[4][1:3],
+            ("generation", 2),
+        )
+        self.assertEqual(
+            observer.events[-1][1],
+            context.workflow_id,
+        )
+
+        for event in observer.events:
+            timestamp = event[-1] if event[0] != "stage_failed" else event[3]
+            self.assertIsInstance(timestamp, datetime)
+            self.assertIsNotNone(timestamp.tzinfo)
+            self.assertIsNotNone(timestamp.utcoffset())
+
+    def test_observer_records_stage_and_workflow_failure(self):
+        factory = RecordingWorkflowLifecycleManagerFactory()
+        observer = RecordingWorkflowExecutionObserver()
+        context = WorkflowContext()
+
+        def fail(current):
+            raise RuntimeError("Stage error")
+
+        orchestrator = WorkflowOrchestrator(
+            [ExampleHandler("execution", fail)],
+            lifecycle_manager_factory=factory,
+        )
+
+        result = orchestrator.execute(context, observer)
+
+        self.assertIs(result.status, WorkflowStatus.FAILED)
+        self.assertEqual(
+            [event[0] for event in observer.events],
+            [
+                "workflow_created",
+                "workflow_started",
+                "stage_started",
+                "stage_failed",
+                "workflow_failed",
+            ],
+        )
+
+        stage_failure = observer.events[3]
+        workflow_failure = observer.events[4]
+
+        self.assertEqual(stage_failure[1:3], ("execution", 1))
+        self.assertEqual(stage_failure[4], "Stage error")
+        self.assertEqual(
+            workflow_failure[1],
+            context.workflow_id,
+        )
+        self.assertEqual(
+            workflow_failure[3],
+            "Stage 'execution' failed: Stage error",
+        )
+        self.assertLessEqual(
+            stage_failure[3],
+            workflow_failure[2],
+        )
+        self.assertIs(
+            factory.created_managers[0].status,
+            WorkflowStatus.FAILED,
+        )
+
+        for timestamp in (stage_failure[3], workflow_failure[2]):
+            self.assertIsInstance(timestamp, datetime)
+            self.assertIsNotNone(timestamp.tzinfo)
+            self.assertIsNotNone(timestamp.utcoffset())
+
+
+    def test_observer_records_failed_stage_outcome(self):
+        factory = RecordingWorkflowLifecycleManagerFactory()
+        observer = RecordingWorkflowExecutionObserver()
+        handler = ExampleHandler(
+            "execution",
+            lambda current: WorkflowStageOutcome(
+                status=WorkflowStageStatus.FAILED,
+                error="Routing failed",
+            ),
+        )
+        orchestrator = WorkflowOrchestrator(
+            [handler],
+            lifecycle_manager_factory=factory,
+        )
+
+        result = orchestrator.execute(observer=observer)
+
+        self.assertIs(result.status, WorkflowStatus.FAILED)
+        self.assertEqual(
+            [event[0] for event in observer.events],
+            [
+                "workflow_created",
+                "workflow_started",
+                "stage_started",
+                "stage_failed",
+                "workflow_failed",
+            ],
+        )
+        self.assertEqual(observer.events[3][4], "Routing failed")
+        self.assertEqual(
+            observer.events[4][3],
+            "Stage 'execution' failed: Routing failed",
+        )
+
+    def test_observer_requires_lifecycle_manager_factory(self):
+        observer = RecordingWorkflowExecutionObserver()
+        executions = []
+        handler = ExampleHandler(
+            "planning",
+            lambda current: executions.append(current),
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "requires a configured lifecycle manager factory",
+        ):
+            WorkflowOrchestrator([handler]).execute(observer=observer)
+
+        self.assertEqual(executions, [])
+        self.assertEqual(observer.events, [])
+
+    def test_rejects_invalid_observer(self):
+        executions = []
+        handler = ExampleHandler(
+            "planning",
+            lambda current: executions.append(current),
+        )
+        orchestrator = WorkflowOrchestrator(
+            [handler],
+            lifecycle_manager_factory=RecordingWorkflowLifecycleManagerFactory(),
+        )
+
+        with self.assertRaisesRegex(
+            TypeError,
+            "Observer must implement WorkflowExecutionObserver",
+        ):
+            orchestrator.execute(observer=object())
+
+        self.assertEqual(executions, [])
+
+    def test_propagates_observer_stage_completed_failure(self):
+        error = RuntimeError("Observer stage-completed failure")
+        observer = FailingWorkflowExecutionObserver("stage_completed", error)
+        factory = RecordingWorkflowLifecycleManagerFactory()
+        executions = []
+        handler = ExampleHandler(
+            "planning",
+            lambda current: executions.append(current),
+        )
+        orchestrator = WorkflowOrchestrator(
+            [handler],
+            lifecycle_manager_factory=factory,
+        )
+
+        with self.assertRaises(RuntimeError) as raised:
+            orchestrator.execute(observer=observer)
+
+        self.assertIs(raised.exception, error)
+        self.assertEqual(len(executions), 1)
+        self.assertIs(
+            factory.created_managers[0].status,
+            WorkflowStatus.IN_PROGRESS,
+        )
+
+    def test_propagates_observer_workflow_completed_failure(self):
+        error = RuntimeError("Observer workflow-completed failure")
+        observer = FailingWorkflowExecutionObserver(
+            "workflow_completed",
+            error,
+        )
+        factory = RecordingWorkflowLifecycleManagerFactory()
+        executions = []
+        handler = ExampleHandler(
+            "planning",
+            lambda current: executions.append(current),
+        )
+        orchestrator = WorkflowOrchestrator(
+            [handler],
+            lifecycle_manager_factory=factory,
+        )
+
+        with self.assertRaises(RuntimeError) as raised:
+            orchestrator.execute(observer=observer)
+
+        self.assertIs(raised.exception, error)
+        self.assertEqual(len(executions), 1)
+        self.assertIs(
+            factory.created_managers[0].status,
+            WorkflowStatus.COMPLETED,
+        )
+
+    def test_propagates_observer_stage_started_failure(self):
+        error = RuntimeError("Observer stage-start failure")
+        observer = FailingWorkflowExecutionObserver("stage_started", error)
+        factory = RecordingWorkflowLifecycleManagerFactory()
+        executions = []
+        handler = ExampleHandler(
+            "planning",
+            lambda current: executions.append(current),
+        )
+        orchestrator = WorkflowOrchestrator(
+            [handler],
+            lifecycle_manager_factory=factory,
+        )
+
+        with self.assertRaises(RuntimeError) as raised:
+            orchestrator.execute(observer=observer)
+
+        self.assertIs(raised.exception, error)
+        self.assertEqual(executions, [])
+        self.assertIs(
+            factory.created_managers[0].status,
+            WorkflowStatus.IN_PROGRESS,
+        )
 
 
 if __name__ == "__main__":

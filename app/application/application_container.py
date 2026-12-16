@@ -6,6 +6,9 @@ from config.settings import WORKFLOW_SQLITE_PATH
 
 from app.application.content_workflow_service import ContentWorkflowService
 from app.application.task_application_service import TaskApplicationService
+from app.application.workflow_execution_persistence_service import (
+    WorkflowExecutionPersistenceService,
+)
 
 from app.core.agent_configuration_registry import AgentConfigurationRegistry
 from app.core.agent_registry import AgentRegistry
@@ -75,6 +78,7 @@ class ApplicationContainer:
     workflow_orchestrator: WorkflowOrchestrator
     workflow_lifecycle_manager_factory: WorkflowLifecycleManagerFactory
     workflow_execution_repository: SQLiteWorkflowExecutionRepository
+    workflow_execution_persistence_service: WorkflowExecutionPersistenceService
 
 
 def create_application_container() -> ApplicationContainer:
@@ -155,6 +159,13 @@ def create_application_container() -> ApplicationContainer:
         lifecycle_manager_factory=workflow_lifecycle_manager_factory,
     )
 
+    workflow_execution_persistence_service = (
+        WorkflowExecutionPersistenceService(
+            workflow_orchestrator=workflow_orchestrator,
+            workflow_execution_repository=workflow_execution_repository,
+        )
+    )
+
     return ApplicationContainer(
         agent_registry=agent_registry,
         agent_configuration_registry=agent_configuration_registry,
@@ -181,4 +192,7 @@ def create_application_container() -> ApplicationContainer:
         workflow_orchestrator=workflow_orchestrator,
         workflow_lifecycle_manager_factory=workflow_lifecycle_manager_factory,
         workflow_execution_repository=workflow_execution_repository,
+        workflow_execution_persistence_service=(
+            workflow_execution_persistence_service
+        ),
     )

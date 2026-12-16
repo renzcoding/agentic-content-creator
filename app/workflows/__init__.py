@@ -10,6 +10,9 @@ from app.workflows.sqlite_workflow_execution_repository import (
 from app.workflows.stage_execution_record import StageExecutionRecord
 from app.workflows.workflow_context import WorkflowContext
 from app.workflows.workflow_execution import WorkflowExecution
+from app.workflows.workflow_execution_observer import (
+    WorkflowExecutionObserver,
+)
 from app.workflows.workflow_lifecycle_manager import WorkflowLifecycleManager
 from app.workflows.workflow_lifecycle_manager_factory import (
     WorkflowLifecycleManagerFactory,
@@ -36,6 +39,7 @@ __all__ = [
     "StageExecutionRecord",
     "WorkflowContext",
     "WorkflowExecution",
+    "WorkflowExecutionObserver",
     "WorkflowLifecycleManager",
     "WorkflowLifecycleManagerFactory",
     "TaskBackedWorkflowStageHandler",
