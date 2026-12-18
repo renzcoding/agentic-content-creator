@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from app.memory.sqlite_conversation_storage import SQLiteConversationStorage
@@ -81,7 +82,7 @@ class TestSQLiteConversationStorage(unittest.TestCase):
         self.storage.save(original_sessions)
 
         # Simulate a database-level failure after validation succeeds.
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             connection.execute(
                 """
                 CREATE TRIGGER reject_test_message
@@ -107,7 +108,7 @@ class TestSQLiteConversationStorage(unittest.TestCase):
 
     def test_rejects_invalid_data_when_loading(self):
         """Verify invalid database records are rejected during loading."""
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             connection.execute(
                 """
                 INSERT INTO conversation_messages (session_id, role, content)

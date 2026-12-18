@@ -110,6 +110,14 @@ class TestApplicationContainer(unittest.TestCase):
             first.organization_registry,
             second.organization_registry,
         )
+        self.assertIsNot(
+            first.workflow_database_backup_service,
+            second.workflow_database_backup_service,
+        )
+        self.assertIsNot(
+            first.workflow_database_backup_port,
+            second.workflow_database_backup_port,
+        )
 
 
     def test_task_components_use_shared_dependencies(self):
@@ -280,6 +288,31 @@ class TestApplicationContainer(unittest.TestCase):
         self.assertIs(task.status, TaskStatus.PENDING)
         self.assertIn("could not be routed", result.error)
 
+    def test_database_backup_service_uses_shared_maintenance_coordinator(self):
+        from app.application import WorkflowDatabaseBackupService
+        from app.infrastructure.persistence.sqlite.sqlite_workflow_database_backup import (
+            SQLiteWorkflowDatabaseBackup,
+        )
+
+        container = create_application_container()
+
+        self.assertIsInstance(
+            container.workflow_database_backup_service,
+            WorkflowDatabaseBackupService,
+        )
+        self.assertIsInstance(
+            container.workflow_database_backup_port,
+            SQLiteWorkflowDatabaseBackup,
+        )
+        self.assertIs(
+            container.workflow_database_backup_service._maintenance_coordinator,
+            container.workflow_maintenance_coordinator,
+        )
+        self.assertIs(
+            container.workflow_database_backup_service._backup_port,
+            container.workflow_database_backup_port,
+        )
+
     def test_content_workflow_components_use_shared_dependencies(self):
         container = create_application_container()
 
@@ -351,6 +384,10 @@ class TestApplicationContainer(unittest.TestCase):
             service._workflow_execution_repository,
             container.workflow_execution_repository,
         )
+        self.assertIs(
+            service._maintenance_coordinator,
+            container.workflow_maintenance_coordinator,
+        )
 
     def test_each_container_has_independent_workflow_execution_persistence_service(self):
         first = create_application_container()
@@ -359,6 +396,10 @@ class TestApplicationContainer(unittest.TestCase):
         self.assertIsNot(
             first.workflow_execution_persistence_service,
             second.workflow_execution_persistence_service,
+        )
+        self.assertIsNot(
+            first.workflow_maintenance_coordinator,
+            second.workflow_maintenance_coordinator,
         )
         self.assertIsNot(
             first.workflow_execution_persistence_service._workflow_orchestrator,

@@ -1,11 +1,16 @@
 """Test application-level workflow execution persistence."""
 
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
 from app.application.workflow_execution_persistence_service import (
     WorkflowExecutionPersistenceService,
+)
+from app.application.workflow_maintenance_coordinator import (
+    WorkflowMaintenanceCoordinator,
 )
 from app.workflows.sqlite_workflow_execution_repository import (
     SQLiteWorkflowExecutionRepository,
@@ -45,7 +50,7 @@ class TestWorkflowExecutionPersistenceService(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def create_service(self, handlers):
+    def create_service(self, handlers, maintenance_coordinator=None):
         orchestrator = WorkflowOrchestrator(
             handlers,
             lifecycle_manager_factory=WorkflowLifecycleManagerFactory(),
@@ -53,7 +58,89 @@ class TestWorkflowExecutionPersistenceService(unittest.TestCase):
         return WorkflowExecutionPersistenceService(
             workflow_orchestrator=orchestrator,
             workflow_execution_repository=self.repository,
+            maintenance_coordinator=maintenance_coordinator,
         )
+
+    def test_execution_waits_until_maintenance_lease_is_released(self):
+        coordinator = WorkflowMaintenanceCoordinator()
+        handler_started = threading.Event()
+        execution_finished = threading.Event()
+        service = self.create_service(
+            [ExampleHandler("planning", lambda context: handler_started.set())],
+            maintenance_coordinator=coordinator,
+        )
+        lease = coordinator.acquire_maintenance()
+        worker = threading.Thread(
+            target=lambda: (service.execute(), execution_finished.set())
+        )
+        worker.start()
+        self.assertFalse(handler_started.wait(0.05))
+        self.assertFalse(execution_finished.is_set())
+        lease.release()
+        worker.join(2)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(handler_started.is_set())
+        self.assertTrue(execution_finished.is_set())
+
+    def test_maintenance_waits_until_workflow_persistence_finishes(self):
+        coordinator = WorkflowMaintenanceCoordinator()
+        handler_started = threading.Event()
+        finish_handler = threading.Event()
+        maintenance_acquired = threading.Event()
+        context = WorkflowContext()
+        service = self.create_service(
+            [ExampleHandler(
+                "planning",
+                lambda current: (
+                    handler_started.set(), finish_handler.wait(2)
+                ),
+            )],
+            maintenance_coordinator=coordinator,
+        )
+        workflow_thread = threading.Thread(
+            target=service.execute, args=(context,)
+        )
+        workflow_thread.start()
+        self.assertTrue(handler_started.wait(1))
+        observed_statuses = []
+
+        def acquire_maintenance():
+            with coordinator.acquire_maintenance(timeout=2):
+                observed_statuses.append(
+                    self.repository.get_by_id(context.workflow_id).status
+                )
+                maintenance_acquired.set()
+
+        maintenance_thread = threading.Thread(target=acquire_maintenance)
+        maintenance_thread.start()
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            with coordinator._condition:
+                if coordinator._waiting_maintenance:
+                    break
+            time.sleep(0.005)
+        else:
+            self.fail("Maintenance did not enter the waiting state.")
+        self.assertFalse(maintenance_acquired.is_set())
+        finish_handler.set()
+        workflow_thread.join(2)
+        maintenance_thread.join(2)
+        self.assertFalse(workflow_thread.is_alive())
+        self.assertFalse(maintenance_thread.is_alive())
+        self.assertTrue(maintenance_acquired.is_set())
+        self.assertEqual(observed_statuses, [WorkflowStatus.COMPLETED])
+
+    def test_rejects_invalid_maintenance_coordinator(self):
+        orchestrator = WorkflowOrchestrator(
+            [ExampleHandler("planning", lambda context: None)],
+            lifecycle_manager_factory=WorkflowLifecycleManagerFactory(),
+        )
+        with self.assertRaises(TypeError):
+            WorkflowExecutionPersistenceService(
+                workflow_orchestrator=orchestrator,
+                workflow_execution_repository=self.repository,
+                maintenance_coordinator=object(),
+            )
 
     def test_persists_successful_workflow_and_stage(self):
         context = WorkflowContext(

@@ -3,6 +3,7 @@
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -40,7 +41,7 @@ class TestSQLiteWorkflowExecutionRepository(unittest.TestCase):
         self.assertTrue(self.database_path.exists())
 
     def test_creates_required_tables(self):
-        with sqlite3.connect(self.database_path) as connection:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
             rows = connection.execute(
                 """
                 SELECT name FROM sqlite_master WHERE type = 'table'

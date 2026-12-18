@@ -5,9 +5,15 @@ from dataclasses import dataclass
 from config.settings import WORKFLOW_SQLITE_PATH
 
 from app.application.content_workflow_service import ContentWorkflowService
+from app.application.workflow_database_backup_service import (
+    WorkflowDatabaseBackupService,
+)
 from app.application.task_application_service import TaskApplicationService
 from app.application.workflow_execution_persistence_service import (
     WorkflowExecutionPersistenceService,
+)
+from app.application.workflow_maintenance_coordinator import (
+    WorkflowMaintenanceCoordinator,
 )
 
 from app.core.agent_configuration_registry import AgentConfigurationRegistry
@@ -46,6 +52,9 @@ from app.workflows.workflow_orchestrator import WorkflowOrchestrator
 from app.workflows.sqlite_workflow_execution_repository import (
     SQLiteWorkflowExecutionRepository,
 )
+from app.infrastructure.persistence.sqlite.sqlite_workflow_database_backup import (
+    SQLiteWorkflowDatabaseBackup,
+)
 
 
 @dataclass(frozen=True)
@@ -78,7 +87,10 @@ class ApplicationContainer:
     workflow_orchestrator: WorkflowOrchestrator
     workflow_lifecycle_manager_factory: WorkflowLifecycleManagerFactory
     workflow_execution_repository: SQLiteWorkflowExecutionRepository
+    workflow_maintenance_coordinator: WorkflowMaintenanceCoordinator
     workflow_execution_persistence_service: WorkflowExecutionPersistenceService
+    workflow_database_backup_port: SQLiteWorkflowDatabaseBackup
+    workflow_database_backup_service: WorkflowDatabaseBackupService
 
 
 def create_application_container() -> ApplicationContainer:
@@ -159,11 +171,21 @@ def create_application_container() -> ApplicationContainer:
         lifecycle_manager_factory=workflow_lifecycle_manager_factory,
     )
 
+    workflow_maintenance_coordinator = WorkflowMaintenanceCoordinator()
     workflow_execution_persistence_service = (
         WorkflowExecutionPersistenceService(
             workflow_orchestrator=workflow_orchestrator,
             workflow_execution_repository=workflow_execution_repository,
+            maintenance_coordinator=workflow_maintenance_coordinator,
         )
+    )
+
+    workflow_database_backup_port = SQLiteWorkflowDatabaseBackup(
+        database_path=WORKFLOW_SQLITE_PATH,
+    )
+    workflow_database_backup_service = WorkflowDatabaseBackupService(
+        backup_port=workflow_database_backup_port,
+        maintenance_coordinator=workflow_maintenance_coordinator,
     )
 
     return ApplicationContainer(
@@ -192,7 +214,10 @@ def create_application_container() -> ApplicationContainer:
         workflow_orchestrator=workflow_orchestrator,
         workflow_lifecycle_manager_factory=workflow_lifecycle_manager_factory,
         workflow_execution_repository=workflow_execution_repository,
+        workflow_maintenance_coordinator=workflow_maintenance_coordinator,
         workflow_execution_persistence_service=(
             workflow_execution_persistence_service
         ),
+        workflow_database_backup_port=workflow_database_backup_port,
+        workflow_database_backup_service=workflow_database_backup_service,
     )

@@ -10,6 +10,9 @@ from app.workflows.workflow_result import WorkflowResult
 from app.application.workflow_execution_persistence_observer import (
     WorkflowExecutionPersistenceObserver,
 )
+from app.application.workflow_maintenance_coordinator import (
+    WorkflowMaintenanceCoordinator,
+)
 
 
 class WorkflowExecutionPersistenceService:
@@ -19,6 +22,7 @@ class WorkflowExecutionPersistenceService:
         self,
         workflow_orchestrator: WorkflowOrchestrator,
         workflow_execution_repository: BaseWorkflowExecutionRepository,
+        maintenance_coordinator: WorkflowMaintenanceCoordinator | None = None,
     ) -> None:
         """Initialize the service with replaceable workflow dependencies."""
         if not isinstance(workflow_orchestrator, WorkflowOrchestrator):
@@ -35,8 +39,20 @@ class WorkflowExecutionPersistenceService:
                 "BaseWorkflowExecutionRepository."
             )
 
+        if maintenance_coordinator is None:
+            maintenance_coordinator = WorkflowMaintenanceCoordinator()
+        elif not isinstance(
+            maintenance_coordinator,
+            WorkflowMaintenanceCoordinator,
+        ):
+            raise TypeError(
+                "Maintenance coordinator must be a "
+                "WorkflowMaintenanceCoordinator or None."
+            )
+
         self._workflow_orchestrator = workflow_orchestrator
         self._workflow_execution_repository = workflow_execution_repository
+        self._maintenance_coordinator = maintenance_coordinator
 
     def execute(
         self,
@@ -52,7 +68,8 @@ class WorkflowExecutionPersistenceService:
             context=context,
             repository=self._workflow_execution_repository,
         )
-        return self._workflow_orchestrator.execute(
-            context=context,
-            observer=observer,
-        )
+        with self._maintenance_coordinator.workflow_execution():
+            return self._workflow_orchestrator.execute(
+                context=context,
+                observer=observer,
+            )
