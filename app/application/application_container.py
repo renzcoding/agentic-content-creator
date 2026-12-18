@@ -5,6 +5,9 @@ from dataclasses import dataclass
 from config.settings import WORKFLOW_SQLITE_PATH
 
 from app.application.content_workflow_service import ContentWorkflowService
+from app.infrastructure.observability.standard_logging_adapter import (
+    StandardLoggingAdapter,
+)
 from app.application.workflow_database_backup_service import (
     WorkflowDatabaseBackupService,
 )
@@ -88,6 +91,7 @@ class ApplicationContainer:
     workflow_lifecycle_manager_factory: WorkflowLifecycleManagerFactory
     workflow_execution_repository: SQLiteWorkflowExecutionRepository
     workflow_maintenance_coordinator: WorkflowMaintenanceCoordinator
+    workflow_observability_logger: StandardLoggingAdapter
     workflow_execution_persistence_service: WorkflowExecutionPersistenceService
     workflow_database_backup_port: SQLiteWorkflowDatabaseBackup
     workflow_database_backup_service: WorkflowDatabaseBackupService
@@ -172,11 +176,13 @@ def create_application_container() -> ApplicationContainer:
     )
 
     workflow_maintenance_coordinator = WorkflowMaintenanceCoordinator()
+    workflow_observability_logger = StandardLoggingAdapter()
     workflow_execution_persistence_service = (
         WorkflowExecutionPersistenceService(
             workflow_orchestrator=workflow_orchestrator,
             workflow_execution_repository=workflow_execution_repository,
             maintenance_coordinator=workflow_maintenance_coordinator,
+            observability_logger=workflow_observability_logger,
         )
     )
 
@@ -186,6 +192,7 @@ def create_application_container() -> ApplicationContainer:
     workflow_database_backup_service = WorkflowDatabaseBackupService(
         backup_port=workflow_database_backup_port,
         maintenance_coordinator=workflow_maintenance_coordinator,
+        observability_logger=workflow_observability_logger,
     )
 
     return ApplicationContainer(
@@ -215,6 +222,7 @@ def create_application_container() -> ApplicationContainer:
         workflow_lifecycle_manager_factory=workflow_lifecycle_manager_factory,
         workflow_execution_repository=workflow_execution_repository,
         workflow_maintenance_coordinator=workflow_maintenance_coordinator,
+        workflow_observability_logger=workflow_observability_logger,
         workflow_execution_persistence_service=(
             workflow_execution_persistence_service
         ),

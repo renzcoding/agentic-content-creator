@@ -229,5 +229,184 @@ class TestWorkflowDatabaseBackupService(unittest.TestCase):
         self.assertEqual(self.port.restore_calls, [])
 
 
+class CapturingObservabilityLogger:
+    def __init__(self):
+        self.events = []
+
+    def log_event(self, event, fields=None):
+        self.events.append((event, dict(fields or {})))
+
+
+class FailingObservabilityLogger:
+    def log_event(self, event, fields=None):
+        raise RuntimeError("Telemetry unavailable.")
+
+
+class TestWorkflowDatabaseBackupObservability(unittest.TestCase):
+    def setUp(self):
+        self.coordinator = WorkflowMaintenanceCoordinator()
+        self.port = FakeBackupPort()
+        self.logger = CapturingObservabilityLogger()
+        self.service = WorkflowDatabaseBackupService(
+            self.port,
+            self.coordinator,
+            observability_logger=self.logger,
+        )
+
+    def test_backup_emits_start_and_completed_events(self):
+        result = self.service.backup()
+
+        self.assertIs(result, self.port.backup_result)
+        self.assertEqual(
+            [event for event, _ in self.logger.events],
+            [
+                "workflow_database.backup.started",
+                "workflow_database.backup.completed",
+            ],
+        )
+        terminal = self.logger.events[-1][1]
+        self.assertEqual(terminal["status"], "completed")
+        self.assertGreaterEqual(terminal["duration_ms"], 0)
+
+    def test_validation_emits_start_and_terminal_events(self):
+        result = self.service.validate("sensitive/path/backup.db")
+
+        self.assertIs(result, self.port.validation_result)
+        self.assertEqual(
+            [event for event, _ in self.logger.events],
+            [
+                "workflow_database.validate.started",
+                "workflow_database.validate.completed",
+            ],
+        )
+        self.assertNotIn(
+            "artifact_path",
+            self.logger.events[-1][1],
+        )
+
+    def test_invalid_validation_input_still_emits_terminal_event(self):
+        result = self.service.validate("")
+
+        self.assertIs(result.status, WorkflowDatabaseBackupStatus.FAILED)
+        self.assertEqual(
+            [event for event, _ in self.logger.events],
+            [
+                "workflow_database.validate.started",
+                "workflow_database.validate.failed",
+            ],
+        )
+
+    def test_restore_without_confirmation_emits_terminal_event(self):
+        result = self.service.restore("backup", confirmed=False)
+
+        self.assertIs(result.status, WorkflowDatabaseBackupStatus.FAILED)
+        self.assertEqual(
+            [event for event, _ in self.logger.events],
+            [
+                "workflow_database.restore.started",
+                "workflow_database.restore.failed",
+            ],
+        )
+        self.assertEqual(
+            self.logger.events[-1][1]["error_type"],
+            "OperationFailed",
+        )
+
+    def test_restore_emits_events_after_successful_validation(self):
+        result = self.service.restore("backup", confirmed=True)
+
+        self.assertIs(result, self.port.restore_result)
+        self.assertEqual(
+            [event for event, _ in self.logger.events],
+            [
+                "workflow_database.restore.started",
+                "workflow_database.restore.failed",
+            ],
+        )
+        self.assertEqual(self.port.validate_calls, ["backup"])
+        self.assertEqual(len(self.port.restore_calls), 1)
+
+    def test_failed_backup_result_emits_failed_terminal_event(self):
+        self.port.backup_result = WorkflowDatabaseBackupResult(
+            status=WorkflowDatabaseBackupStatus.FAILED,
+            operation="backup",
+            error="Sensitive internal failure detail.",
+        )
+
+        result = self.service.backup()
+
+        self.assertIs(result.status, WorkflowDatabaseBackupStatus.FAILED)
+        event, fields = self.logger.events[-1]
+        self.assertEqual(event, "workflow_database.backup.failed")
+        self.assertEqual(fields["error_type"], "OperationFailed")
+        self.assertNotIn("Sensitive internal failure detail.", str(fields))
+
+    def test_telemetry_failure_does_not_change_backup_result(self):
+        service = WorkflowDatabaseBackupService(
+            self.port,
+            self.coordinator,
+            observability_logger=FailingObservabilityLogger(),
+        )
+
+        result = service.backup()
+
+        self.assertIs(result, self.port.backup_result)
+        self.assertEqual(self.port.backup_calls, 1)
+
+    def test_monotonic_clock_failure_does_not_change_backup_result(self):
+        def failing_clock():
+            raise RuntimeError("Clock unavailable.")
+
+        service = WorkflowDatabaseBackupService(
+            self.port,
+            self.coordinator,
+            observability_logger=self.logger,
+            monotonic_clock=failing_clock,
+        )
+
+        result = service.backup()
+
+        self.assertIs(result, self.port.backup_result)
+        self.assertEqual(
+            [event for event, _ in self.logger.events],
+            [
+                "workflow_database.backup.started",
+                "workflow_database.backup.completed",
+            ],
+        )
+        self.assertNotIn("duration_ms", self.logger.events[-1][1])
+
+    def test_utc_clock_failure_does_not_change_backup_result(self):
+        def failing_clock():
+            raise RuntimeError("UTC clock unavailable.")
+
+        service = WorkflowDatabaseBackupService(
+            self.port,
+            self.coordinator,
+            observability_logger=self.logger,
+            utc_clock=failing_clock,
+        )
+
+        result = service.backup()
+
+        self.assertIs(result, self.port.backup_result)
+        self.assertEqual(len(self.logger.events), 2)
+        self.assertNotIn("timestamp", self.logger.events[0][1])
+        self.assertNotIn("timestamp", self.logger.events[1][1])
+
+    def test_restore_telemetry_does_not_interfere_with_maintenance_lease(self):
+        service = WorkflowDatabaseBackupService(
+            self.port,
+            self.coordinator,
+            observability_logger=FailingObservabilityLogger(),
+        )
+
+        result = service.restore("backup", confirmed=True)
+
+        self.assertIs(result, self.port.restore_result)
+        with self.coordinator.acquire_maintenance(timeout=0):
+            pass
+
+
 if __name__ == "__main__":
     unittest.main()
