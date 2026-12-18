@@ -65,7 +65,9 @@ class TestSQLiteWorkflowDatabaseBackup(unittest.TestCase):
                     finished_at TEXT,
                     error TEXT,
                     FOREIGN KEY (execution_id)
-                        REFERENCES execution_attempts(execution_id)
+                        REFERENCES execution_attempts(execution_id),
+                    UNIQUE (execution_id, stage_order),
+                    UNIQUE (execution_id, stage_name)
                 );
 
                 INSERT INTO workflow_executions VALUES (

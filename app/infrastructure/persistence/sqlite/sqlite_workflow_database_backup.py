@@ -9,6 +9,9 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
+from app.infrastructure.persistence.sqlite.sqlite_workflow_schema_inspector import (
+    SQLiteWorkflowSchemaInspector,
+)
 from app.application.ports.workflow_database_backup_port import (
     WorkflowDatabaseBackupPort,
 )
@@ -446,23 +449,24 @@ class SQLiteWorkflowDatabaseBackup(WorkflowDatabaseBackupPort):
             if foreign_key_violations:
                 raise ValueError("SQLite foreign key check failed.")
 
-            tables = {
-                row[0]
-                for row in connection.execute(
-                    """
-                    SELECT name
-                    FROM sqlite_master
-                    WHERE type = 'table'
-                    """
-                ).fetchall()
-            }
+            schema_version = SQLiteWorkflowSchemaInspector.inspect(
+                connection
+            )
 
-            if not cls.REQUIRED_TABLES.issubset(tables):
-                raise ValueError("Required workflow database tables are missing.")
+            has_workflow_tables = connection.execute(
+                """
+                SELECT 1
+                FROM sqlite_master
+                WHERE type = 'table'
+                  AND name NOT LIKE 'sqlite_%'
+                LIMIT 1
+                """
+            ).fetchone()
 
-            schema_version = connection.execute(
-                "PRAGMA user_version"
-            ).fetchone()[0]
+            if has_workflow_tables is None:
+                raise ValueError(
+                    "An empty database cannot be used as a workflow backup."
+                )
 
         return {"schema_version": schema_version}
 

@@ -7,6 +7,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterator
 
+from app.infrastructure.persistence.sqlite.sqlite_workflow_schema_migrator import (
+    SQLiteWorkflowSchemaMigrator,
+)
 from app.workflows.base_workflow_execution_repository import (
     BaseWorkflowExecutionRepository,
 )
@@ -30,46 +33,10 @@ class SQLiteWorkflowExecutionRepository(
         self.database_path = Path(database_path)
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
 
+        self.schema_migrator = SQLiteWorkflowSchemaMigrator()
+
         with self._connect() as connection:
-            connection.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS workflow_executions (
-                    workflow_id TEXT PRIMARY KEY,
-                    status TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    metadata_json TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS execution_attempts (
-                    execution_id TEXT PRIMARY KEY,
-                    workflow_id TEXT NOT NULL,
-                    attempt_number INTEGER NOT NULL,
-                    status TEXT NOT NULL,
-                    started_at TEXT NOT NULL,
-                    finished_at TEXT,
-                    error TEXT,
-                    FOREIGN KEY (workflow_id)
-                        REFERENCES workflow_executions(workflow_id),
-                    UNIQUE (workflow_id, attempt_number)
-                );
-
-                CREATE TABLE IF NOT EXISTS stage_execution_records (
-                    id INTEGER PRIMARY KEY,
-                    execution_id TEXT NOT NULL,
-                    stage_name TEXT NOT NULL,
-                    stage_order INTEGER NOT NULL,
-                    status TEXT NOT NULL,
-                    started_at TEXT NOT NULL,
-                    finished_at TEXT,
-                    error TEXT,
-                    FOREIGN KEY (execution_id)
-                        REFERENCES execution_attempts(execution_id),
-                    UNIQUE (execution_id, stage_order),
-                    UNIQUE (execution_id, stage_name)
-                );
-                """
-            )
+            self.schema_migrator.initialize(connection)
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
