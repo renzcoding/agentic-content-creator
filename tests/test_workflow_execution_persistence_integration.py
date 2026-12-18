@@ -214,6 +214,40 @@ class TestWorkflowExecutionPersistenceIntegration(unittest.TestCase):
         self.assertEqual(second_stage.execution_id, second_attempt.execution_id)
         self.assertEqual(len(repository.list_all()), 2)
 
+    def test_attempt_persistence_failure_leaves_inspectable_workflow(self):
+        agent, capability = self._register_agent_and_capability()
+        task, context = self._create_task_context(
+            "Do not execute when attempt persistence fails",
+            capability,
+        )
+        failure = RuntimeError("attempt persistence unavailable")
+
+        with patch.object(
+            self.container.workflow_execution_repository,
+            "save_attempt",
+            side_effect=failure,
+        ):
+            with self.assertRaises(RuntimeError) as raised:
+                self.container.workflow_execution_persistence_service.execute(
+                    context
+                )
+
+        self.assertIs(raised.exception, failure)
+
+        execution = self.container.workflow_execution_repository.get_by_id(
+            context.workflow_id
+        )
+        self.assertIsNotNone(execution)
+        self.assertIs(execution.status, WorkflowStatus.IN_PROGRESS)
+
+        attempts = self.container.workflow_execution_repository.get_attempts(
+            context.workflow_id
+        )
+        self.assertEqual(attempts, [])
+
+        self.assertIs(task.status, TaskStatus.PENDING)
+        self.assertEqual(agent.received_tasks, [])
+
     def test_persisted_records_survive_repository_reconstruction(self):
         _, capability = self._register_agent_and_capability()
         metadata = {"source": "repository-reload-test"}
