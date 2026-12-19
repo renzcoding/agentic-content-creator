@@ -388,6 +388,10 @@ class TestApplicationContainer(unittest.TestCase):
             service._maintenance_coordinator,
             container.workflow_maintenance_coordinator,
         )
+        self.assertIs(
+            service._snapshot_builder,
+            container.workflow_checkpoint_snapshot_builder,
+        )
 
     def test_each_container_has_independent_workflow_execution_persistence_service(self):
         first = create_application_container()
@@ -404,6 +408,10 @@ class TestApplicationContainer(unittest.TestCase):
         self.assertIsNot(
             first.workflow_execution_persistence_service._workflow_orchestrator,
             second.workflow_execution_persistence_service._workflow_orchestrator,
+        )
+        self.assertIsNot(
+            first.workflow_checkpoint_snapshot_builder,
+            second.workflow_checkpoint_snapshot_builder,
         )
 
     def test_container_dependency_references_are_immutable(self):

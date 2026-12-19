@@ -1,6 +1,9 @@
 """Expose application composition components."""
 
 from app.application.content_workflow_service import ContentWorkflowService
+from app.application.workflow_checkpoint_snapshot_builder import (
+    WorkflowCheckpointSnapshotBuilder,
+)
 from app.application.workflow_database_backup_service import (
     WorkflowDatabaseBackupService,
 )
@@ -15,6 +18,7 @@ from app.application.workflow_maintenance_coordinator import (
 __all__ = [
     "ApplicationContainer",
     "ContentWorkflowService",
+    "WorkflowCheckpointSnapshotBuilder",
     "TaskApplicationService",
     "WorkflowExecutionPersistenceService",
     "WorkflowMaintenanceCoordinator",

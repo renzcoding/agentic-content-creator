@@ -16,6 +16,9 @@ from app.application.observability.workflow_execution_observer_composite import 
 from app.application.ports.workflow_observability_logger import (
     WorkflowObservabilityLogger,
 )
+from app.application.workflow_checkpoint_snapshot_builder import (
+    WorkflowCheckpointSnapshotBuilder,
+)
 from app.application.workflow_execution_persistence_observer import (
     WorkflowExecutionPersistenceObserver,
 )
@@ -33,6 +36,7 @@ class WorkflowExecutionPersistenceService:
         workflow_execution_repository: BaseWorkflowExecutionRepository,
         maintenance_coordinator: WorkflowMaintenanceCoordinator | None = None,
         observability_logger: WorkflowObservabilityLogger | None = None,
+        snapshot_builder: WorkflowCheckpointSnapshotBuilder | None = None,
     ) -> None:
         """Initialize the service with replaceable workflow dependencies."""
         if not isinstance(workflow_orchestrator, WorkflowOrchestrator):
@@ -69,10 +73,22 @@ class WorkflowExecutionPersistenceService:
                 "WorkflowObservabilityLogger or be None."
             )
 
+        if snapshot_builder is None:
+            snapshot_builder = WorkflowCheckpointSnapshotBuilder()
+        elif not isinstance(
+            snapshot_builder,
+            WorkflowCheckpointSnapshotBuilder,
+        ):
+            raise TypeError(
+                "Snapshot builder must be a "
+                "WorkflowCheckpointSnapshotBuilder or None."
+            )
+
         self._workflow_orchestrator = workflow_orchestrator
         self._workflow_execution_repository = workflow_execution_repository
         self._maintenance_coordinator = maintenance_coordinator
         self._observability_logger = observability_logger
+        self._snapshot_builder = snapshot_builder
 
     def execute(
         self,
@@ -87,6 +103,7 @@ class WorkflowExecutionPersistenceService:
         persistence_observer = WorkflowExecutionPersistenceObserver(
             context=context,
             repository=self._workflow_execution_repository,
+            snapshot_builder=self._snapshot_builder,
         )
         observer = persistence_observer
 

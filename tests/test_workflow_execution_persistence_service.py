@@ -6,6 +6,9 @@ import time
 import unittest
 from pathlib import Path
 
+from app.application.workflow_checkpoint_snapshot_builder import (
+    WorkflowCheckpointSnapshotBuilder,
+)
 from app.application.workflow_execution_persistence_service import (
     WorkflowExecutionPersistenceService,
 )
@@ -142,6 +145,18 @@ class TestWorkflowExecutionPersistenceService(unittest.TestCase):
                 maintenance_coordinator=object(),
             )
 
+    def test_rejects_invalid_snapshot_builder(self):
+        orchestrator = WorkflowOrchestrator(
+            [ExampleHandler("planning", lambda context: None)],
+            lifecycle_manager_factory=WorkflowLifecycleManagerFactory(),
+        )
+        with self.assertRaises(TypeError):
+            WorkflowExecutionPersistenceService(
+                workflow_orchestrator=orchestrator,
+                workflow_execution_repository=self.repository,
+                snapshot_builder=object(),
+            )
+
     def test_persists_successful_workflow_and_stage(self):
         context = WorkflowContext(
             inputs={"topic": "AI"},
@@ -178,6 +193,27 @@ class TestWorkflowExecutionPersistenceService(unittest.TestCase):
         self.assertIsNotNone(records[0].finished_at)
         self.assertEqual(records[0].error, None)
 
+        checkpoints = self.repository.get_checkpoints(
+            attempts[0].execution_id
+        )
+        latest_checkpoint = self.repository.get_latest_checkpoint(
+            attempts[0].execution_id
+        )
+        self.assertEqual(len(checkpoints), 1)
+        self.assertEqual(latest_checkpoint, checkpoints[0])
+        self.assertEqual(checkpoints[0].execution_id, attempts[0].execution_id)
+        self.assertEqual(checkpoints[0].stage_order, 1)
+        self.assertEqual(checkpoints[0].stage_name, "planning")
+        self.assertEqual(checkpoints[0].checkpoint_sequence, 1)
+        self.assertEqual(
+            checkpoints[0].payload,
+            {
+                "inputs": {"topic": "AI"},
+                "artifacts": {},
+                "metadata": {"source": "integration-test"},
+            },
+        )
+
     def test_persists_failed_workflow_and_stage(self):
         context = WorkflowContext()
         failure = RuntimeError("stage execution failed")
@@ -208,6 +244,10 @@ class TestWorkflowExecutionPersistenceService(unittest.TestCase):
         self.assertEqual(records[0].status, WorkflowStageStatus.FAILED)
         self.assertEqual(records[0].error, "stage execution failed")
         self.assertIsNotNone(records[0].finished_at)
+        self.assertEqual(
+            self.repository.get_checkpoints(attempts[0].execution_id),
+            [],
+        )
 
     def test_persists_failed_stage_outcome(self):
         context = WorkflowContext()

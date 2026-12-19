@@ -1,6 +1,10 @@
 """Persist workflow lifecycle events through the repository abstraction."""
 
-from datetime import datetime
+from datetime import datetime, timezone
+
+from app.application.workflow_checkpoint_snapshot_builder import (
+    WorkflowCheckpointSnapshotBuilder,
+)
 
 from app.workflows.base_workflow_execution_repository import (
     BaseWorkflowExecutionRepository,
@@ -8,6 +12,7 @@ from app.workflows.base_workflow_execution_repository import (
 from app.workflows.execution_attempt import ExecutionAttempt
 from app.workflows.stage_execution_record import StageExecutionRecord
 from app.workflows.workflow_context import WorkflowContext
+from app.workflows.workflow_checkpoint import WorkflowCheckpoint
 from app.workflows.workflow_execution import WorkflowExecution
 from app.workflows.workflow_stage_status import WorkflowStageStatus
 from app.workflows.workflow_status import WorkflowStatus
@@ -20,6 +25,7 @@ class WorkflowExecutionPersistenceObserver:
         self,
         context: WorkflowContext,
         repository: BaseWorkflowExecutionRepository,
+        snapshot_builder: WorkflowCheckpointSnapshotBuilder | None = None,
     ) -> None:
         """Initialize isolated persistence state for one workflow."""
         if not isinstance(context, WorkflowContext):
@@ -32,6 +38,18 @@ class WorkflowExecutionPersistenceObserver:
 
         self._context = context
         self._repository = repository
+        if snapshot_builder is None:
+            snapshot_builder = WorkflowCheckpointSnapshotBuilder()
+        elif not isinstance(
+            snapshot_builder,
+            WorkflowCheckpointSnapshotBuilder,
+        ):
+            raise TypeError(
+                "Snapshot builder must be a "
+                "WorkflowCheckpointSnapshotBuilder or None."
+            )
+        self._snapshot_builder = snapshot_builder
+        self._checkpoint_sequence = 0
         self._execution: WorkflowExecution | None = None
         self._attempt: ExecutionAttempt | None = None
         self._stage_records: dict[int, StageExecutionRecord] = {}
@@ -138,6 +156,23 @@ class WorkflowExecutionPersistenceObserver:
             status=WorkflowStageStatus.COMPLETED,
             finished_at=finished_at,
         )
+        self._save_checkpoint(self._stage_records[stage_order])
+
+    def _save_checkpoint(self, stage_record: StageExecutionRecord) -> None:
+        """Persist a checkpoint after its completed stage record."""
+        attempt = self._require_attempt()
+        payload = self._snapshot_builder.build(self._context)
+        checkpoint = WorkflowCheckpoint(
+            execution_id=attempt.execution_id,
+            stage_order=stage_record.stage_order,
+            stage_name=stage_record.stage_name,
+            checkpoint_sequence=self._checkpoint_sequence + 1,
+            schema_version=1,
+            payload=payload,
+            created_at=datetime.now(timezone.utc),
+        )
+        self._repository.save_checkpoint(checkpoint)
+        self._checkpoint_sequence = checkpoint.checkpoint_sequence
 
     def on_stage_failed(
         self,

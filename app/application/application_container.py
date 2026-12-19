@@ -5,6 +5,9 @@ from dataclasses import dataclass
 from config.settings import WORKFLOW_SQLITE_PATH
 
 from app.application.content_workflow_service import ContentWorkflowService
+from app.application.workflow_checkpoint_snapshot_builder import (
+    WorkflowCheckpointSnapshotBuilder,
+)
 from app.infrastructure.observability.standard_logging_adapter import (
     StandardLoggingAdapter,
 )
@@ -90,6 +93,7 @@ class ApplicationContainer:
     workflow_orchestrator: WorkflowOrchestrator
     workflow_lifecycle_manager_factory: WorkflowLifecycleManagerFactory
     workflow_execution_repository: SQLiteWorkflowExecutionRepository
+    workflow_checkpoint_snapshot_builder: WorkflowCheckpointSnapshotBuilder
     workflow_maintenance_coordinator: WorkflowMaintenanceCoordinator
     workflow_observability_logger: StandardLoggingAdapter
     workflow_execution_persistence_service: WorkflowExecutionPersistenceService
@@ -169,6 +173,9 @@ def create_application_container() -> ApplicationContainer:
     workflow_execution_repository = SQLiteWorkflowExecutionRepository(
         database_path=WORKFLOW_SQLITE_PATH,
     )
+    workflow_checkpoint_snapshot_builder = (
+        WorkflowCheckpointSnapshotBuilder()
+    )
 
     workflow_orchestrator = WorkflowOrchestrator(
         stage_handlers=(task_backed_workflow_stage_handler,),
@@ -183,6 +190,7 @@ def create_application_container() -> ApplicationContainer:
             workflow_execution_repository=workflow_execution_repository,
             maintenance_coordinator=workflow_maintenance_coordinator,
             observability_logger=workflow_observability_logger,
+            snapshot_builder=workflow_checkpoint_snapshot_builder,
         )
     )
 
@@ -221,6 +229,9 @@ def create_application_container() -> ApplicationContainer:
         workflow_orchestrator=workflow_orchestrator,
         workflow_lifecycle_manager_factory=workflow_lifecycle_manager_factory,
         workflow_execution_repository=workflow_execution_repository,
+        workflow_checkpoint_snapshot_builder=(
+            workflow_checkpoint_snapshot_builder
+        ),
         workflow_maintenance_coordinator=workflow_maintenance_coordinator,
         workflow_observability_logger=workflow_observability_logger,
         workflow_execution_persistence_service=(
