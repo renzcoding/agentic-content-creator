@@ -17,9 +17,6 @@ from app.workflows.workflow_lifecycle_manager import WorkflowLifecycleManager
 from app.workflows.workflow_lifecycle_manager_factory import (
     WorkflowLifecycleManagerFactory,
 )
-from app.workflows.task_backed_workflow_stage_handler import (
-    TaskBackedWorkflowStageHandler,
-)
 from app.workflows.workflow_orchestrator import WorkflowOrchestrator
 from app.workflows.workflow_result import WorkflowResult
 from app.workflows.workflow_stage_handler import WorkflowStageHandler
@@ -62,6 +59,13 @@ def __getattr__(name: str):
         )
 
         return ContentWorkflowStageHandler
+
+    if name == "TaskBackedWorkflowStageHandler":
+        from app.workflows.task_backed_workflow_stage_handler import (
+            TaskBackedWorkflowStageHandler,
+        )
+
+        return TaskBackedWorkflowStageHandler
 
     raise AttributeError(
         f"module {__name__!r} has no attribute {name!r}"

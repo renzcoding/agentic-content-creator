@@ -1,9 +1,18 @@
 """Test synchronous task execution coordination."""
 
+import tempfile
 import unittest
+from unittest.mock import patch
 
 from app.agents.base_agent import BaseAgent
 from app.core.agent_registry import AgentRegistry
+from app.workflows.sqlite_idempotency_repository import (
+    SQLiteIdempotencyRepository,
+)
+from app.workflows.idempotency_operation_status import (
+    IdempotencyOperationStatus,
+)
+
 from app.tasks import (
     BusinessTask,
     TaskExecutionCoordinator,
@@ -53,6 +62,10 @@ class TestTaskExecutionCoordinator(unittest.TestCase):
     """Test routing, execution, and task lifecycle coordination."""
 
     def setUp(self):
+        self.temp_directory = tempfile.TemporaryDirectory()
+        self.idempotency_repository = SQLiteIdempotencyRepository(
+            f"{self.temp_directory.name}/idempotency.db"
+        )
         self.registry = AgentRegistry()
         self.agent = StubAgent()
         self.registry.register(self.agent)
@@ -61,6 +74,7 @@ class TestTaskExecutionCoordinator(unittest.TestCase):
         self.coordinator = TaskExecutionCoordinator(
             self.router,
             self.registry,
+            idempotency_repository=self.idempotency_repository,
         )
 
         self.task = BusinessTask("Create a content plan")
@@ -75,12 +89,34 @@ class TestTaskExecutionCoordinator(unittest.TestCase):
             ),
         )
 
+    def tearDown(self):
+        self.temp_directory.cleanup()
+
     def test_validates_constructor_dependencies(self):
         with self.assertRaises(TypeError):
-            TaskExecutionCoordinator(object(), self.registry)
+            TaskExecutionCoordinator(
+                object(), self.registry,
+                idempotency_repository=self.idempotency_repository,
+            )
 
         with self.assertRaises(TypeError):
-            TaskExecutionCoordinator(self.router, object())
+            TaskExecutionCoordinator(
+                self.router, object(),
+                idempotency_repository=self.idempotency_repository,
+            )
+
+        with self.assertRaises(TypeError):
+            TaskExecutionCoordinator(
+                self.router,
+                self.registry,
+            )
+
+        with self.assertRaises(TypeError):
+            TaskExecutionCoordinator(
+                self.router,
+                self.registry,
+                idempotency_repository=object(),
+            )
 
     def test_rejects_invalid_task(self):
         with self.assertRaises(TypeError):
@@ -179,7 +215,11 @@ class TestTaskExecutionCoordinator(unittest.TestCase):
         registry.register(agent)
 
         router = TaskRouter(registry)
-        coordinator = TaskExecutionCoordinator(router, registry)
+        coordinator = TaskExecutionCoordinator(
+            router,
+            registry,
+            idempotency_repository=self.idempotency_repository,
+        )
 
         task = BusinessTask("Create a content plan")
         plan = TaskPlan(
@@ -270,6 +310,200 @@ class TestTaskExecutionCoordinator(unittest.TestCase):
         self.coordinator.execute(self.task, self.plan)
 
         self.assertEqual(self.registry.list_agents(), original_agents)
+
+
+    def test_request_fingerprint_tracks_task_and_plan_inputs(self):
+        original = self.coordinator._create_request_fingerprint(
+            self.task,
+            self.plan,
+        )
+        repeated = self.coordinator._create_request_fingerprint(
+            self.task,
+            self.plan,
+        )
+        changed_priority = BusinessTask(
+            self.task.description,
+            priority=1 if self.task.priority != 1 else 2,
+            task_id=self.task.task_id,
+        )
+        changed_plan = TaskPlan(
+            task_id=self.plan.task_id,
+            required_capability_ids=("different_capability",),
+            candidates=self.plan.candidates,
+        )
+
+        self.assertEqual(original, repeated)
+        self.assertNotEqual(
+            original,
+            self.coordinator._create_request_fingerprint(
+                changed_priority,
+                self.plan,
+            ),
+        )
+        self.assertNotEqual(
+            original,
+            self.coordinator._create_request_fingerprint(
+                self.task,
+                changed_plan,
+            ),
+        )
+
+    def test_persists_successful_execution_outcome(self):
+        execution = self.coordinator.execute(self.task, self.plan)
+
+        operation = self.idempotency_repository.get_operation(
+            self.coordinator.IDEMPOTENCY_SCOPE,
+            self.coordinator.IDEMPOTENCY_OPERATION_TYPE,
+            self.task.task_id,
+        )
+
+        self.assertIs(execution.status, TaskExecutionStatus.COMPLETED)
+        self.assertIsNotNone(operation)
+        self.assertIs(
+            operation.status,
+            IdempotencyOperationStatus.SUCCEEDED,
+        )
+        self.assertEqual(
+            operation.result_payload,
+            {"result": "Processed task"},
+        )
+        self.assertIsNone(operation.error)
+
+    def test_persists_unknown_outcome_when_agent_raises(self):
+        self.agent.error = RuntimeError("Agent execution failed")
+
+        execution = self.coordinator.execute(self.task, self.plan)
+
+        operation = self.idempotency_repository.get_operation(
+            self.coordinator.IDEMPOTENCY_SCOPE,
+            self.coordinator.IDEMPOTENCY_OPERATION_TYPE,
+            self.task.task_id,
+        )
+
+        self.assertIs(execution.status, TaskExecutionStatus.FAILED)
+        self.assertIsNotNone(operation)
+        self.assertIs(
+            operation.status,
+            IdempotencyOperationStatus.UNKNOWN,
+        )
+        self.assertEqual(operation.error, "Agent execution failed")
+        self.assertIsNone(operation.result_payload)
+
+    def test_blocks_duplicate_execution_with_existing_successful_operation(self):
+        first = self.coordinator.execute(self.task, self.plan)
+        duplicate_task = BusinessTask(
+            self.task.description,
+            priority=self.task.priority,
+            task_id=self.task.task_id,
+        )
+
+        second = self.coordinator.execute(duplicate_task, self.plan)
+
+        self.assertIs(first.status, TaskExecutionStatus.COMPLETED)
+        self.assertIs(second.status, TaskExecutionStatus.FAILED)
+        self.assertIn("already exists", second.error)
+        self.assertIs(duplicate_task.status, TaskStatus.PENDING)
+        self.assertEqual(len(self.agent.received_tasks), 1)
+
+    def test_blocks_conflicting_request_with_same_idempotency_key(self):
+        self.coordinator.execute(self.task, self.plan)
+        conflicting_task = BusinessTask(
+            "A different task description",
+            priority=self.task.priority,
+            task_id=self.task.task_id,
+        )
+
+        execution = self.coordinator.execute(
+            conflicting_task,
+            self.plan,
+        )
+
+        self.assertIs(execution.status, TaskExecutionStatus.FAILED)
+        self.assertIn("different request", execution.error)
+        self.assertIs(conflicting_task.status, TaskStatus.PENDING)
+        self.assertEqual(len(self.agent.received_tasks), 1)
+
+    def test_blocks_duplicate_execution_after_unknown_outcome(self):
+        self.agent.error = RuntimeError("Uncertain external outcome")
+        self.coordinator.execute(self.task, self.plan)
+
+        duplicate_task = BusinessTask(
+            self.task.description,
+            priority=self.task.priority,
+            task_id=self.task.task_id,
+        )
+        execution = self.coordinator.execute(duplicate_task, self.plan)
+
+        operation = self.idempotency_repository.get_operation(
+            self.coordinator.IDEMPOTENCY_SCOPE,
+            self.coordinator.IDEMPOTENCY_OPERATION_TYPE,
+            self.task.task_id,
+        )
+
+        self.assertIs(execution.status, TaskExecutionStatus.FAILED)
+        self.assertIn("unknown", execution.error.lower())
+        self.assertIs(
+            operation.status,
+            IdempotencyOperationStatus.UNKNOWN,
+        )
+        self.assertIs(duplicate_task.status, TaskStatus.PENDING)
+        self.assertEqual(len(self.agent.received_tasks), 1)
+
+    def test_blocks_duplicate_when_outcome_persistence_fails(self):
+        with patch.object(
+            self.idempotency_repository,
+            "finalize_operation",
+            side_effect=RuntimeError("Persistence unavailable"),
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "Persistence unavailable",
+            ):
+                self.coordinator.execute(self.task, self.plan)
+
+        operation = self.idempotency_repository.get_operation(
+            self.coordinator.IDEMPOTENCY_SCOPE,
+            self.coordinator.IDEMPOTENCY_OPERATION_TYPE,
+            self.task.task_id,
+        )
+        self.assertIs(
+            operation.status,
+            IdempotencyOperationStatus.PENDING,
+        )
+        self.assertIs(self.task.status, TaskStatus.IN_PROGRESS)
+
+        duplicate_task = BusinessTask(
+            self.task.description,
+            priority=self.task.priority,
+            task_id=self.task.task_id,
+        )
+        execution = self.coordinator.execute(duplicate_task, self.plan)
+
+        self.assertIs(execution.status, TaskExecutionStatus.FAILED)
+        self.assertIn("pending", execution.error.lower())
+        self.assertIs(duplicate_task.status, TaskStatus.PENDING)
+        self.assertEqual(len(self.agent.received_tasks), 1)
+
+    def test_does_not_claim_operation_when_task_is_not_routed(self):
+        empty_plan = TaskPlan(
+            task_id=self.task.task_id,
+            required_capability_ids=("content_planning",),
+            candidates=(),
+        )
+
+        execution = self.coordinator.execute(self.task, empty_plan)
+
+        operation = self.idempotency_repository.get_operation(
+            self.coordinator.IDEMPOTENCY_SCOPE,
+            self.coordinator.IDEMPOTENCY_OPERATION_TYPE,
+            self.task.task_id,
+        )
+
+        self.assertIs(execution.status, TaskExecutionStatus.NOT_ROUTED)
+        self.assertIsNone(operation)
+        self.assertIs(self.task.status, TaskStatus.PENDING)
+        self.assertEqual(self.agent.received_tasks, [])
+
 
 
 if __name__ == "__main__":

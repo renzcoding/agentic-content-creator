@@ -158,11 +158,15 @@ def create_application_container() -> ApplicationContainer:
         capability_registry=agent_capability_registry,
         assignment_registry=agent_capability_assignment_registry,
     )
+    idempotency_repository = SQLiteIdempotencyRepository(
+        database_path=IDEMPOTENCY_SQLITE_PATH,
+    )
     task_router = TaskRouter(agent_registry=agent_registry)
     task_execution_coordinator = TaskExecutionCoordinator(
         task_router=task_router,
         agent_registry=agent_registry,
         task_registry=task_registry,
+        idempotency_repository=idempotency_repository,
     )
     task_application_service = TaskApplicationService(
         task_registry=task_registry,
@@ -176,9 +180,6 @@ def create_application_container() -> ApplicationContainer:
     workflow_lifecycle_manager_factory = WorkflowLifecycleManagerFactory()
     workflow_execution_repository = SQLiteWorkflowExecutionRepository(
         database_path=WORKFLOW_SQLITE_PATH,
-    )
-    idempotency_repository = SQLiteIdempotencyRepository(
-        database_path=IDEMPOTENCY_SQLITE_PATH,
     )
     workflow_checkpoint_snapshot_builder = (
         WorkflowCheckpointSnapshotBuilder()

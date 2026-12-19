@@ -142,6 +142,10 @@ class TestApplicationContainer(unittest.TestCase):
         self.assertIs(coordinator._task_router, router)
         self.assertIs(coordinator._agent_registry, container.agent_registry)
         self.assertIs(coordinator._task_registry, container.task_registry)
+        self.assertIs(
+            coordinator._idempotency_repository,
+            container.idempotency_repository,
+        )
 
     def test_task_application_service_uses_shared_dependencies(self):
         container = create_application_container()

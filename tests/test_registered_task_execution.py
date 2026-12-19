@@ -1,9 +1,16 @@
 """Test TaskRegistry integration with task execution coordination."""
 
+import tempfile
 import unittest
 
 from app.agents.base_agent import BaseAgent
 from app.core.agent_registry import AgentRegistry
+from app.workflows.sqlite_idempotency_repository import (
+    SQLiteIdempotencyRepository,
+)
+from app.workflows.idempotency_operation_status import (
+    IdempotencyOperationStatus,
+)
 from app.tasks import (
     BusinessTask,
     TaskExecutionCoordinator,
@@ -32,6 +39,10 @@ class TestRegisteredTaskExecution(unittest.TestCase):
     """Test execution of tasks retrieved from TaskRegistry."""
 
     def setUp(self):
+        self.temp_directory = tempfile.TemporaryDirectory()
+        self.idempotency_repository = SQLiteIdempotencyRepository(
+            f"{self.temp_directory.name}/idempotency.db"
+        )
         self.agent_registry = AgentRegistry()
         self.agent = StubAgent()
         self.agent_registry.register(self.agent)
@@ -45,6 +56,7 @@ class TestRegisteredTaskExecution(unittest.TestCase):
             self.router,
             self.agent_registry,
             self.task_registry,
+            idempotency_repository=self.idempotency_repository,
         )
 
         self.plan = TaskPlan(
@@ -57,6 +69,9 @@ class TestRegisteredTaskExecution(unittest.TestCase):
                 ),
             ),
         )
+
+    def tearDown(self):
+        self.temp_directory.cleanup()
 
     def test_executes_task_retrieved_from_registry(self):
         result = self.coordinator.execute_registered(
@@ -71,6 +86,16 @@ class TestRegisteredTaskExecution(unittest.TestCase):
         self.assertEqual(
             self.agent.received_tasks,
             ["Prepare a registered task"],
+        )
+        operation = self.idempotency_repository.get_operation(
+            self.coordinator.IDEMPOTENCY_SCOPE,
+            self.coordinator.IDEMPOTENCY_OPERATION_TYPE,
+            self.task.task_id,
+        )
+        self.assertIsNotNone(operation)
+        self.assertIs(
+            operation.status,
+            IdempotencyOperationStatus.SUCCEEDED,
         )
 
     def test_uses_same_registered_task_instance(self):
@@ -92,6 +117,7 @@ class TestRegisteredTaskExecution(unittest.TestCase):
         coordinator = TaskExecutionCoordinator(
             self.router,
             self.agent_registry,
+            idempotency_repository=self.idempotency_repository,
         )
 
         with self.assertRaises(RuntimeError):
@@ -135,6 +161,7 @@ class TestRegisteredTaskExecution(unittest.TestCase):
                 self.router,
                 self.agent_registry,
                 object(),
+                idempotency_repository=self.idempotency_repository,
             )
 
     def test_rejects_invalid_task_id(self):

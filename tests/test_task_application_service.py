@@ -1,9 +1,13 @@
 """Test application-level task management use cases."""
 
+import tempfile
 import unittest
 
 from app.agents.base_agent import BaseAgent
 from app.core.agent_registry import AgentRegistry
+from app.workflows.sqlite_idempotency_repository import (
+    SQLiteIdempotencyRepository,
+)
 from app.tasks.task_execution_result import TaskExecutionResult
 from app.tasks import (
     AgentCapability,
@@ -40,6 +44,10 @@ class TestTaskApplicationService(unittest.TestCase):
     """Test task creation, planning, and execution boundaries."""
 
     def setUp(self):
+        self.temp_directory = tempfile.TemporaryDirectory()
+        self.idempotency_repository = SQLiteIdempotencyRepository(
+            f"{self.temp_directory.name}/idempotency.db"
+        )
         self.agent_registry = AgentRegistry()
         self.capability_registry = AgentCapabilityRegistry()
         self.assignment_registry = AgentCapabilityAssignmentRegistry(
@@ -71,6 +79,7 @@ class TestTaskApplicationService(unittest.TestCase):
             self.task_router,
             self.agent_registry,
             self.task_registry,
+            idempotency_repository=self.idempotency_repository,
         )
 
         self.service = TaskApplicationService(
@@ -78,6 +87,9 @@ class TestTaskApplicationService(unittest.TestCase):
             self.task_planner,
             self.coordinator,
         )
+
+    def tearDown(self):
+        self.temp_directory.cleanup()
 
     def test_validates_constructor_dependencies(self):
         with self.assertRaises(TypeError):
