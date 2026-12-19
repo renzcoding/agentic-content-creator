@@ -18,6 +18,9 @@ from app.workflows.stage_execution_record import StageExecutionRecord
 from app.workflows.workflow_execution import WorkflowExecution
 from app.workflows.workflow_stage_status import WorkflowStageStatus
 from app.workflows.workflow_status import WorkflowStatus
+from app.workflows.workflow_status_transition_policy import (
+    WorkflowStatusTransitionPolicy,
+)
 
 
 class SQLiteWorkflowExecutionRepository(
@@ -191,6 +194,127 @@ class SQLiteWorkflowExecutionRepository(
             error=row[6],
         )
 
+    def start_execution_attempt(
+        self,
+        execution: WorkflowExecution,
+        attempt: ExecutionAttempt,
+    ) -> None:
+        """Atomically start a workflow execution and its initial attempt."""
+        if not isinstance(execution, WorkflowExecution):
+            raise TypeError("Execution must be a WorkflowExecution.")
+
+        if not isinstance(attempt, ExecutionAttempt):
+            raise TypeError("Attempt must be an ExecutionAttempt.")
+
+        if execution.status is not WorkflowStatus.IN_PROGRESS:
+            raise ValueError("Started workflow execution must be IN_PROGRESS.")
+
+        if attempt.status is not WorkflowStatus.IN_PROGRESS:
+            raise ValueError("Initial execution attempt must be IN_PROGRESS.")
+
+        if attempt.attempt_number != 1:
+            raise ValueError("Initial execution attempt number must be 1.")
+
+        if attempt.workflow_id != execution.workflow_id:
+            raise ValueError(
+                "Workflow and attempt must belong to the same workflow."
+            )
+
+        if execution.updated_at != attempt.started_at:
+            raise ValueError(
+                "Workflow updated_at must match attempt started_at."
+            )
+
+        metadata_json = self._serialize_metadata(execution.metadata)
+        transition_policy = WorkflowStatusTransitionPolicy()
+
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+
+            persisted_execution = connection.execute(
+                """
+                SELECT status, created_at
+                FROM workflow_executions
+                WHERE workflow_id = ?
+                """,
+                (execution.workflow_id,),
+            ).fetchone()
+
+            if persisted_execution is None:
+                raise ValueError("Workflow execution does not exist.")
+
+            persisted_status = WorkflowStatus(persisted_execution[0])
+            transition_policy.validate_transition(
+                persisted_status,
+                WorkflowStatus.IN_PROGRESS,
+            )
+
+            if persisted_status is not WorkflowStatus.PENDING:
+                raise ValueError(
+                    "Workflow execution must be PENDING before it starts."
+                )
+
+            if (
+                self._deserialize_datetime(persisted_execution[1])
+                != execution.created_at
+            ):
+                raise ValueError(
+                    "Workflow execution created_at cannot be changed."
+                )
+
+            existing_attempt = connection.execute(
+                """
+                SELECT execution_id
+                FROM execution_attempts
+                WHERE workflow_id = ?
+                LIMIT 1
+                """,
+                (execution.workflow_id,),
+            ).fetchone()
+
+            if existing_attempt is not None:
+                raise ValueError(
+                    "Workflow execution cannot start with existing attempts."
+                )
+
+            connection.execute(
+                """
+                UPDATE workflow_executions
+                SET status = ?, updated_at = ?, metadata_json = ?
+                WHERE workflow_id = ?
+                """,
+                (
+                    execution.status.value,
+                    self._serialize_datetime(execution.updated_at),
+                    metadata_json,
+                    execution.workflow_id,
+                ),
+            )
+
+            connection.execute(
+                """
+                INSERT INTO execution_attempts (
+                    execution_id,
+                    workflow_id,
+                    attempt_number,
+                    status,
+                    started_at,
+                    finished_at,
+                    error
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    attempt.execution_id,
+                    attempt.workflow_id,
+                    attempt.attempt_number,
+                    attempt.status.value,
+                    self._serialize_datetime(attempt.started_at),
+                    None,
+                    None,
+                ),
+            )
+
     def save_attempt(self, attempt: ExecutionAttempt) -> None:
         """Insert a new immutable execution attempt."""
         with self._connect() as connection:
@@ -261,6 +385,7 @@ class SQLiteWorkflowExecutionRepository(
         metadata_json = self._serialize_metadata(execution.metadata)
 
         with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
             persisted_execution = connection.execute(
                 """
                 SELECT status, created_at
@@ -273,10 +398,16 @@ class SQLiteWorkflowExecutionRepository(
             if persisted_execution is None:
                 raise ValueError("Workflow execution does not exist.")
 
-            if persisted_execution[0] != WorkflowStatus.IN_PROGRESS.value:
+            persisted_status = WorkflowStatus(persisted_execution[0])
+            if persisted_status is not WorkflowStatus.IN_PROGRESS:
                 raise ValueError(
                     "Workflow execution must be IN_PROGRESS before finalization."
                 )
+
+            WorkflowStatusTransitionPolicy().validate_transition(
+                persisted_status,
+                execution.status,
+            )
 
             if (
                 self._deserialize_datetime(persisted_execution[1])

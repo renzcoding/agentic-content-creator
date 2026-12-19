@@ -26,6 +26,15 @@ class BaseWorkflowExecutionRepository(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    def start_execution_attempt(
+        self,
+        execution: WorkflowExecution,
+        attempt: ExecutionAttempt,
+    ) -> None:
+        """Atomically start a workflow execution and its initial attempt."""
+        raise NotImplementedError
+
+    @abstractmethod
     def save_attempt(self, attempt: ExecutionAttempt) -> None:
         """Insert a new immutable execution attempt."""
         raise NotImplementedError

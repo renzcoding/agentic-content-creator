@@ -2,6 +2,7 @@
 
 import sqlite3
 import tempfile
+import threading
 import unittest
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -176,6 +177,158 @@ class TestSQLiteWorkflowExecutionRepository(unittest.TestCase):
         self.assertEqual(result.attempt_number, 1)
         self.assertEqual(result.status, WorkflowStatus.IN_PROGRESS)
         self.assertEqual(result.started_at, self.created_at)
+
+    def test_starts_workflow_and_initial_attempt_atomically(self):
+        self.repository.save(self.create_execution())
+
+        started_execution = self.create_execution(
+            status=WorkflowStatus.IN_PROGRESS,
+        )
+        attempt = self.create_attempt()
+
+        self.repository.start_execution_attempt(
+            started_execution,
+            attempt,
+        )
+
+        persisted_execution = self.repository.get_by_id(self.workflow_id)
+        persisted_attempt = self.repository.get_attempt_by_id(
+            attempt.execution_id
+        )
+
+        self.assertEqual(
+            persisted_execution.status,
+            WorkflowStatus.IN_PROGRESS,
+        )
+        self.assertEqual(
+            persisted_execution.updated_at,
+            attempt.started_at,
+        )
+        self.assertEqual(persisted_attempt.execution_id, attempt.execution_id)
+        self.assertEqual(persisted_attempt.attempt_number, 1)
+        self.assertEqual(
+            persisted_attempt.status,
+            WorkflowStatus.IN_PROGRESS,
+        )
+        self.assertEqual(
+            self.repository.get_attempts(self.workflow_id),
+            [attempt],
+        )
+
+    def test_rejects_start_when_workflow_has_existing_attempt(self):
+        self.repository.save(self.create_execution())
+        existing_attempt = self.create_attempt()
+        self.repository.save_attempt(existing_attempt)
+
+        with self.assertRaises(ValueError):
+            self.repository.start_execution_attempt(
+                self.create_execution(status=WorkflowStatus.IN_PROGRESS),
+                self.create_attempt(
+                    execution_id="42345678-1234-4234-8234-123456789abc"
+                ),
+            )
+
+        persisted_execution = self.repository.get_by_id(self.workflow_id)
+
+        self.assertEqual(
+            persisted_execution.status,
+            WorkflowStatus.PENDING,
+        )
+        self.assertEqual(
+            self.repository.get_attempts(self.workflow_id),
+            [existing_attempt],
+        )
+
+    def test_rejects_concurrent_starts_for_the_same_workflow(self):
+        self.repository.save(self.create_execution())
+
+        barrier = threading.Barrier(2)
+        outcomes = []
+
+        def start_attempt(execution_id):
+            execution = self.create_execution(
+                status=WorkflowStatus.IN_PROGRESS,
+            )
+            attempt = self.create_attempt(execution_id=execution_id)
+
+            try:
+                barrier.wait(timeout=5)
+                self.repository.start_execution_attempt(
+                    execution,
+                    attempt,
+                )
+                outcomes.append(("success", None))
+            except Exception as error:
+                outcomes.append(("error", error))
+
+        execution_ids = [
+            "62345678-1234-4234-8234-123456789abc",
+            "72345678-1234-4234-8234-123456789abc",
+        ]
+        threads = [
+            threading.Thread(target=start_attempt, args=(execution_id,))
+            for execution_id in execution_ids
+        ]
+
+        for thread in threads:
+            thread.start()
+
+        for thread in threads:
+            thread.join(timeout=10)
+
+        self.assertTrue(
+            all(not thread.is_alive() for thread in threads),
+            "Concurrent start threads did not finish.",
+        )
+
+        successes = [item for item in outcomes if item[0] == "success"]
+        errors = [item[1] for item in outcomes if item[0] == "error"]
+
+        self.assertEqual(len(outcomes), 2)
+        self.assertEqual(len(successes), 1)
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], ValueError)
+
+        persisted_execution = self.repository.get_by_id(self.workflow_id)
+        persisted_attempts = self.repository.get_attempts(self.workflow_id)
+
+        self.assertEqual(
+            persisted_execution.status,
+            WorkflowStatus.IN_PROGRESS,
+        )
+        self.assertEqual(len(persisted_attempts), 1)
+        self.assertEqual(persisted_attempts[0].attempt_number, 1)
+
+    def test_rolls_back_workflow_start_when_attempt_insert_fails(self):
+        self.repository.save(self.create_execution())
+
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
+            connection.execute(
+                """
+                CREATE TRIGGER reject_initial_attempt
+                BEFORE INSERT ON execution_attempts
+                BEGIN
+                    SELECT RAISE(ABORT, 'Initial attempt rejected.');
+                END
+                """
+            )
+
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.repository.start_execution_attempt(
+                self.create_execution(status=WorkflowStatus.IN_PROGRESS),
+                self.create_attempt(),
+            )
+
+        persisted_execution = self.repository.get_by_id(self.workflow_id)
+
+        self.assertEqual(
+            persisted_execution.status,
+            WorkflowStatus.PENDING,
+        )
+        self.assertEqual(
+            self.repository.get_attempts(self.workflow_id),
+            [],
+        )
 
     def test_returns_none_for_missing_attempt(self):
         self.assertIsNone(

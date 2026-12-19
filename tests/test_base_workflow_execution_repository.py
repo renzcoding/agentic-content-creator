@@ -21,6 +21,7 @@ class TestBaseWorkflowExecutionRepository(unittest.TestCase):
             "get_by_id",
             "list_all",
             "save_attempt",
+            "start_execution_attempt",
             "get_attempt_by_id",
             "get_attempts",
             "save_stage_record",

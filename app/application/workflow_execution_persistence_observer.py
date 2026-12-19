@@ -82,17 +82,25 @@ class WorkflowExecutionPersistenceObserver:
         if self._attempt is not None:
             raise RuntimeError("Workflow execution attempt already exists.")
 
-        execution.status = WorkflowStatus.IN_PROGRESS
-        execution.updated_at = started_at
-        self._repository.save(execution)
-
+        started_execution = WorkflowExecution(
+            workflow_id=execution.workflow_id,
+            status=WorkflowStatus.IN_PROGRESS,
+            created_at=execution.created_at,
+            updated_at=started_at,
+            metadata=execution.metadata,
+        )
         attempt = ExecutionAttempt(
             workflow_id=workflow_id,
             attempt_number=1,
             status=WorkflowStatus.IN_PROGRESS,
             started_at=started_at,
         )
-        self._repository.save_attempt(attempt)
+
+        self._repository.start_execution_attempt(
+            started_execution,
+            attempt,
+        )
+        self._execution = started_execution
         self._attempt = attempt
 
     def on_stage_started(

@@ -214,7 +214,7 @@ class TestWorkflowExecutionPersistenceIntegration(unittest.TestCase):
         self.assertEqual(second_stage.execution_id, second_attempt.execution_id)
         self.assertEqual(len(repository.list_all()), 2)
 
-    def test_attempt_persistence_failure_leaves_inspectable_workflow(self):
+    def test_atomic_attempt_start_failure_preserves_pending_workflow(self):
         agent, capability = self._register_agent_and_capability()
         task, context = self._create_task_context(
             "Do not execute when attempt persistence fails",
@@ -224,7 +224,7 @@ class TestWorkflowExecutionPersistenceIntegration(unittest.TestCase):
 
         with patch.object(
             self.container.workflow_execution_repository,
-            "save_attempt",
+            "start_execution_attempt",
             side_effect=failure,
         ):
             with self.assertRaises(RuntimeError) as raised:
@@ -238,7 +238,7 @@ class TestWorkflowExecutionPersistenceIntegration(unittest.TestCase):
             context.workflow_id
         )
         self.assertIsNotNone(execution)
-        self.assertIs(execution.status, WorkflowStatus.IN_PROGRESS)
+        self.assertIs(execution.status, WorkflowStatus.PENDING)
 
         attempts = self.container.workflow_execution_repository.get_attempts(
             context.workflow_id
