@@ -29,6 +29,23 @@ class StageExecutionRecord:
         if self.finished_at is not None:
             self._validate_timestamp("finished_at", self.finished_at)
 
+        terminal_statuses = {
+            WorkflowStageStatus.COMPLETED,
+            WorkflowStageStatus.FAILED,
+            WorkflowStageStatus.SKIPPED,
+        }
+
+        if self.status in terminal_statuses and self.finished_at is None:
+            raise ValueError(
+                "A terminal stage record must contain finished_at."
+            )
+
+        if self.status not in terminal_statuses and self.finished_at is not None:
+            raise ValueError(
+                "A non-terminal stage record cannot contain finished_at."
+            )
+
+        if self.finished_at is not None:
             if self.finished_at < self.started_at:
                 raise ValueError(
                     "finished_at cannot precede started_at."

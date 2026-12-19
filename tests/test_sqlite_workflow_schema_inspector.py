@@ -29,19 +29,20 @@ class TestSQLiteWorkflowSchemaInspector(unittest.TestCase):
                 0,
             )
 
-    def test_recognizes_current_schema_version(self):
+    def test_recognizes_current_schema_version_two(self):
         SQLiteWorkflowExecutionRepository(str(self.database_path))
 
         with closing(sqlite3.connect(self.database_path)) as connection:
             self.assertEqual(
                 SQLiteWorkflowSchemaInspector.inspect(connection),
-                1,
+                2,
             )
 
     def test_recognizes_legacy_schema_without_changing_data(self):
         SQLiteWorkflowExecutionRepository(str(self.database_path))
 
         with closing(sqlite3.connect(self.database_path)) as connection:
+            connection.execute("DROP TABLE workflow_checkpoints")
             connection.execute("PRAGMA user_version = 0")
             connection.execute(
                 """
@@ -164,6 +165,64 @@ class TestSQLiteWorkflowSchemaInspector(unittest.TestCase):
             )
 
             with self.assertRaisesRegex(ValueError, "unique constraints"):
+                SQLiteWorkflowSchemaInspector.inspect(connection)
+
+
+    def test_rejects_missing_checkpoint_sequence_check_constraint(self):
+        SQLiteWorkflowExecutionRepository(str(self.database_path))
+
+        with closing(sqlite3.connect(self.database_path)) as connection:
+            connection.execute("DROP TABLE workflow_checkpoints")
+            connection.execute(
+                """
+                CREATE TABLE workflow_checkpoints (
+                    checkpoint_id TEXT PRIMARY KEY,
+                    execution_id TEXT NOT NULL,
+                    stage_order INTEGER NOT NULL,
+                    stage_name TEXT NOT NULL,
+                    checkpoint_sequence INTEGER NOT NULL,
+                    schema_version INTEGER NOT NULL CHECK (schema_version > 0),
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (execution_id, stage_order)
+                        REFERENCES stage_execution_records(
+                            execution_id, stage_order
+                        ),
+                    UNIQUE (execution_id, checkpoint_sequence)
+                )
+                """
+            )
+
+            with self.assertRaisesRegex(ValueError, "CHECK constraints"):
+                SQLiteWorkflowSchemaInspector.inspect(connection)
+
+    def test_rejects_incompatible_checkpoint_schema_version_check(self):
+        SQLiteWorkflowExecutionRepository(str(self.database_path))
+
+        with closing(sqlite3.connect(self.database_path)) as connection:
+            connection.execute("DROP TABLE workflow_checkpoints")
+            connection.execute(
+                """
+                CREATE TABLE workflow_checkpoints (
+                    checkpoint_id TEXT PRIMARY KEY,
+                    execution_id TEXT NOT NULL,
+                    stage_order INTEGER NOT NULL,
+                    stage_name TEXT NOT NULL,
+                    checkpoint_sequence INTEGER NOT NULL
+                        CHECK (checkpoint_sequence > 0),
+                    schema_version INTEGER NOT NULL CHECK (schema_version >= 0),
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (execution_id, stage_order)
+                        REFERENCES stage_execution_records(
+                            execution_id, stage_order
+                        ),
+                    UNIQUE (execution_id, checkpoint_sequence)
+                )
+                """
+            )
+
+            with self.assertRaisesRegex(ValueError, "CHECK constraints"):
                 SQLiteWorkflowSchemaInspector.inspect(connection)
 
 

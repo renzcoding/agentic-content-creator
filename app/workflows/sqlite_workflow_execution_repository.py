@@ -16,6 +16,7 @@ from app.workflows.base_workflow_execution_repository import (
 from app.workflows.execution_attempt import ExecutionAttempt
 from app.workflows.stage_execution_record import StageExecutionRecord
 from app.workflows.workflow_execution import WorkflowExecution
+from app.workflows.workflow_checkpoint import WorkflowCheckpoint
 from app.workflows.workflow_stage_status import WorkflowStageStatus
 from app.workflows.workflow_status import WorkflowStatus
 from app.workflows.workflow_status_transition_policy import (
@@ -534,16 +535,33 @@ class SQLiteWorkflowExecutionRepository(
         )
 
     def save_stage_record(self, record: StageExecutionRecord) -> None:
-        """Insert or update a stage record without changing its identity."""
+        """Insert or transition a stage record without changing its identity."""
+        allowed_transitions = {
+            WorkflowStageStatus.PENDING: {
+                WorkflowStageStatus.IN_PROGRESS,
+                WorkflowStageStatus.SKIPPED,
+            },
+            WorkflowStageStatus.IN_PROGRESS: {
+                WorkflowStageStatus.COMPLETED,
+                WorkflowStageStatus.FAILED,
+            },
+        }
+
         with self._connect() as connection:
             existing = connection.execute(
                 """
-                SELECT stage_name, started_at
+                SELECT stage_name, started_at, status, finished_at, error
                 FROM stage_execution_records
                 WHERE execution_id = ? AND stage_order = ?
                 """,
                 (record.execution_id, record.stage_order),
             ).fetchone()
+
+            serialized_finished_at = (
+                self._serialize_datetime(record.finished_at)
+                if record.finished_at is not None
+                else None
+            )
 
             if existing is not None:
                 if existing[0] != record.stage_name:
@@ -557,6 +575,28 @@ class SQLiteWorkflowExecutionRepository(
                         "Stage started_at cannot change for an existing stage."
                     )
 
+                persisted_status = WorkflowStageStatus(existing[2])
+                persisted_finished_at = (
+                    self._deserialize_datetime(existing[3])
+                    if existing[3] is not None
+                    else None
+                )
+
+                if (
+                    persisted_status is record.status
+                    and persisted_finished_at == record.finished_at
+                    and existing[4] == record.error
+                ):
+                    return
+
+                if record.status not in allowed_transitions.get(
+                    persisted_status, set()
+                ):
+                    raise ValueError(
+                        f"Invalid stage status transition: "
+                        f"{persisted_status.value} -> {record.status.value}."
+                    )
+
                 connection.execute(
                     """
                     UPDATE stage_execution_records
@@ -565,17 +605,21 @@ class SQLiteWorkflowExecutionRepository(
                     """,
                     (
                         record.status.value,
-                        (
-                            self._serialize_datetime(record.finished_at)
-                            if record.finished_at is not None
-                            else None
-                        ),
+                        serialized_finished_at,
                         record.error,
                         record.execution_id,
                         record.stage_order,
                     ),
                 )
                 return
+
+            if record.status not in {
+                WorkflowStageStatus.PENDING,
+                WorkflowStageStatus.IN_PROGRESS,
+            }:
+                raise ValueError(
+                    "A new stage record must start as pending or in_progress."
+                )
 
             connection.execute(
                 """
@@ -596,11 +640,7 @@ class SQLiteWorkflowExecutionRepository(
                     record.stage_order,
                     record.status.value,
                     self._serialize_datetime(record.started_at),
-                    (
-                        self._serialize_datetime(record.finished_at)
-                        if record.finished_at is not None
-                        else None
-                    ),
+                    serialized_finished_at,
                     record.error,
                 ),
             )
@@ -623,3 +663,155 @@ class SQLiteWorkflowExecutionRepository(
             ).fetchall()
 
         return [self._stage_record_from_row(row) for row in rows]
+
+    @classmethod
+    def _checkpoint_from_row(cls, row: tuple) -> WorkflowCheckpoint:
+        """Reconstruct a workflow checkpoint from a database row."""
+        return WorkflowCheckpoint(
+            checkpoint_id=row[0],
+            execution_id=row[1],
+            stage_order=row[2],
+            stage_name=row[3],
+            checkpoint_sequence=row[4],
+            schema_version=row[5],
+            payload=json.loads(row[6]),
+            created_at=cls._deserialize_datetime(row[7]),
+        )
+
+    def save_checkpoint(self, checkpoint: WorkflowCheckpoint) -> None:
+        """Insert an immutable checkpoint for a completed stage."""
+        if not isinstance(checkpoint, WorkflowCheckpoint):
+            raise TypeError("Checkpoint must be a WorkflowCheckpoint.")
+
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+
+            attempt = connection.execute(
+                """
+                SELECT execution_id
+                FROM execution_attempts
+                WHERE execution_id = ?
+                """,
+                (checkpoint.execution_id,),
+            ).fetchone()
+
+            if attempt is None:
+                raise ValueError(
+                    "Checkpoint must reference an existing execution attempt."
+                )
+
+            stage = connection.execute(
+                """
+                SELECT stage_name, status
+                FROM stage_execution_records
+                WHERE execution_id = ? AND stage_order = ?
+                """,
+                (checkpoint.execution_id, checkpoint.stage_order),
+            ).fetchone()
+
+            if stage is None:
+                raise ValueError(
+                    "Checkpoint must reference an existing stage record."
+                )
+
+            if stage[0] != checkpoint.stage_name:
+                raise ValueError(
+                    "Checkpoint stage_name must match the persisted stage."
+                )
+
+            if stage[1] != WorkflowStageStatus.COMPLETED.value:
+                raise ValueError(
+                    "Checkpoint can only reference a completed stage."
+                )
+
+            connection.execute(
+                """
+                INSERT INTO workflow_checkpoints (
+                    checkpoint_id,
+                    execution_id,
+                    stage_order,
+                    stage_name,
+                    checkpoint_sequence,
+                    schema_version,
+                    payload_json,
+                    created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    checkpoint.checkpoint_id,
+                    checkpoint.execution_id,
+                    checkpoint.stage_order,
+                    checkpoint.stage_name,
+                    checkpoint.checkpoint_sequence,
+                    checkpoint.schema_version,
+                    checkpoint.payload_json,
+                    self._serialize_datetime(checkpoint.created_at),
+                ),
+            )
+
+    def get_checkpoint_by_id(
+        self,
+        checkpoint_id: str,
+    ) -> WorkflowCheckpoint | None:
+        """Retrieve a checkpoint by its identifier."""
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT checkpoint_id, execution_id, stage_order,
+                       stage_name, checkpoint_sequence, schema_version,
+                       payload_json, created_at
+                FROM workflow_checkpoints
+                WHERE checkpoint_id = ?
+                """,
+                (checkpoint_id,),
+            ).fetchone()
+
+        if row is None:
+            return None
+
+        return self._checkpoint_from_row(row)
+
+    def get_checkpoints(
+        self,
+        execution_id: str,
+    ) -> list[WorkflowCheckpoint]:
+        """Return checkpoints ordered by sequence."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT checkpoint_id, execution_id, stage_order,
+                       stage_name, checkpoint_sequence, schema_version,
+                       payload_json, created_at
+                FROM workflow_checkpoints
+                WHERE execution_id = ?
+                ORDER BY checkpoint_sequence ASC
+                """,
+                (execution_id,),
+            ).fetchall()
+
+        return [self._checkpoint_from_row(row) for row in rows]
+
+    def get_latest_checkpoint(
+        self,
+        execution_id: str,
+    ) -> WorkflowCheckpoint | None:
+        """Retrieve the latest checkpoint for an execution attempt."""
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT checkpoint_id, execution_id, stage_order,
+                       stage_name, checkpoint_sequence, schema_version,
+                       payload_json, created_at
+                FROM workflow_checkpoints
+                WHERE execution_id = ?
+                ORDER BY checkpoint_sequence DESC
+                LIMIT 1
+                """,
+                (execution_id,),
+            ).fetchone()
+
+        if row is None:
+            return None
+
+        return self._checkpoint_from_row(row)

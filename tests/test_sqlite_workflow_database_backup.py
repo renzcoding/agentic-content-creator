@@ -70,10 +70,52 @@ class TestSQLiteWorkflowDatabaseBackup(unittest.TestCase):
                     UNIQUE (execution_id, stage_name)
                 );
 
+                CREATE TABLE workflow_checkpoints (
+                    checkpoint_id TEXT PRIMARY KEY,
+                    execution_id TEXT NOT NULL,
+                    stage_order INTEGER NOT NULL,
+                    stage_name TEXT NOT NULL,
+                    checkpoint_sequence INTEGER NOT NULL
+                        CHECK(checkpoint_sequence > 0),
+                    schema_version INTEGER NOT NULL
+                        CHECK(schema_version > 0),
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (execution_id, stage_order)
+                        REFERENCES stage_execution_records(
+                            execution_id, stage_order
+                        ),
+                    UNIQUE (execution_id, checkpoint_sequence)
+                );
+
+                PRAGMA user_version = 2;
+
                 INSERT INTO workflow_executions VALUES (
                     'workflow-1', 'completed', '2026-01-01',
                     '2026-01-01', '{}'
                     );
+
+                INSERT INTO execution_attempts VALUES (
+                    'execution-1', 'workflow-1', 1, 'completed',
+                    '2026-01-01T00:00:00+00:00',
+                    '2026-01-01T00:01:00+00:00', NULL
+                );
+
+                INSERT INTO stage_execution_records (
+                    execution_id, stage_name, stage_order, status,
+                    started_at, finished_at, error
+                ) VALUES (
+                    'execution-1', 'content_generation', 1, 'completed',
+                    '2026-01-01T00:00:00+00:00',
+                    '2026-01-01T00:01:00+00:00', NULL
+                );
+
+                INSERT INTO workflow_checkpoints VALUES (
+                    'checkpoint-1', 'execution-1', 1,
+                    'content_generation', 1, 1,
+                    '{"content":{"title":"Checkpoint test"}}',
+                    '2026-01-01T00:01:00+00:00'
+                );
                     """
                 )
 
@@ -128,6 +170,71 @@ class TestSQLiteWorkflowDatabaseBackup(unittest.TestCase):
             ).fetchone()
 
         self.assertEqual(row[0], "workflow-1")
+
+    def test_backup_preserves_checkpoint_payload(self):
+        result = self.adapter.backup()
+        backup_database = (
+            Path(result.artifact_path) / self.adapter.DATABASE_FILENAME
+        )
+
+        with closing(sqlite3.connect(backup_database)) as connection:
+            row = connection.execute(
+                """
+                SELECT execution_id, stage_order, stage_name,
+                       checkpoint_sequence, schema_version, payload_json
+                FROM workflow_checkpoints
+                WHERE checkpoint_id = 'checkpoint-1'
+                """
+            ).fetchone()
+
+        self.assertEqual(
+            row,
+            (
+                "execution-1",
+                1,
+                "content_generation",
+                1,
+                1,
+                '{"content":{"title":"Checkpoint test"}}',
+            ),
+        )
+
+    def test_restore_recovers_checkpoint_payload(self):
+        backup = self.adapter.backup()
+
+        with closing(sqlite3.connect(self.database_path)) as connection:
+            with connection:
+                connection.execute(
+                    "DELETE FROM workflow_checkpoints "
+                    "WHERE checkpoint_id = 'checkpoint-1'"
+                )
+
+        coordinator = WorkflowMaintenanceCoordinator()
+        with coordinator.acquire_maintenance() as lease:
+            result = self.adapter.restore(backup.artifact_path, lease)
+
+        self.assertEqual(
+            result.status,
+            WorkflowDatabaseBackupStatus.COMPLETED,
+        )
+
+        with closing(sqlite3.connect(self.database_path)) as connection:
+            row = connection.execute(
+                """
+                SELECT execution_id, stage_name, payload_json
+                FROM workflow_checkpoints
+                WHERE checkpoint_id = 'checkpoint-1'
+                """
+            ).fetchone()
+
+        self.assertEqual(
+            row,
+            (
+                "execution-1",
+                "content_generation",
+                '{"content":{"title":"Checkpoint test"}}',
+            ),
+        )
 
     def test_manifest_contains_required_metadata(self):
         result = self.adapter.backup()

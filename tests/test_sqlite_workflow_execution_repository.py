@@ -512,6 +512,99 @@ class TestSQLiteWorkflowExecutionRepository(unittest.TestCase):
             completed.finished_at,
         )
 
+    def test_accepts_identical_stage_record_idempotently(self):
+        self.prepare_attempt()
+        record = self.create_stage_record()
+
+        self.repository.save_stage_record(record)
+        self.repository.save_stage_record(record)
+
+        self.assertEqual(
+            self.repository.get_stage_records(record.execution_id),
+            [record],
+        )
+
+    def test_rejects_direct_pending_to_completed_transition(self):
+        from app.workflows.workflow_stage_status import WorkflowStageStatus
+
+        self.prepare_attempt()
+        pending = self.create_stage_record(
+            status=WorkflowStageStatus.PENDING
+        )
+        self.repository.save_stage_record(pending)
+
+        completed = self.create_stage_record(
+            status=WorkflowStageStatus.COMPLETED,
+            finished_at=self.created_at + timedelta(minutes=1),
+        )
+
+        with self.assertRaisesRegex(ValueError, "Invalid stage status transition"):
+            self.repository.save_stage_record(completed)
+
+        self.assertEqual(
+            self.repository.get_stage_records(pending.execution_id),
+            [pending],
+        )
+
+    def test_rejects_terminal_stage_status_rewrite(self):
+        from app.workflows.workflow_stage_status import WorkflowStageStatus
+
+        self.prepare_attempt()
+        initial = self.create_stage_record()
+        self.repository.save_stage_record(initial)
+
+        completed = self.create_stage_record(
+            status=WorkflowStageStatus.COMPLETED,
+            finished_at=self.created_at + timedelta(minutes=1),
+        )
+        self.repository.save_stage_record(completed)
+
+        failed = self.create_stage_record(
+            status=WorkflowStageStatus.FAILED,
+            finished_at=self.created_at + timedelta(minutes=2),
+            error="Unexpected failure.",
+        )
+
+        with self.assertRaisesRegex(ValueError, "Invalid stage status transition"):
+            self.repository.save_stage_record(failed)
+
+        self.assertEqual(
+            self.repository.get_stage_records(initial.execution_id),
+            [completed],
+        )
+
+    def test_rejects_terminal_status_on_initial_insert(self):
+        from app.workflows.workflow_stage_status import WorkflowStageStatus
+
+        self.prepare_attempt()
+        completed = self.create_stage_record(
+            status=WorkflowStageStatus.COMPLETED,
+            finished_at=self.created_at + timedelta(minutes=1),
+        )
+
+        with self.assertRaisesRegex(ValueError, "must start"):
+            self.repository.save_stage_record(completed)
+
+    def test_allows_pending_to_skipped_transition(self):
+        from app.workflows.workflow_stage_status import WorkflowStageStatus
+
+        self.prepare_attempt()
+        pending = self.create_stage_record(
+            status=WorkflowStageStatus.PENDING
+        )
+        self.repository.save_stage_record(pending)
+
+        skipped = self.create_stage_record(
+            status=WorkflowStageStatus.SKIPPED,
+            finished_at=self.created_at + timedelta(minutes=1),
+        )
+        self.repository.save_stage_record(skipped)
+
+        self.assertEqual(
+            self.repository.get_stage_records(pending.execution_id),
+            [skipped],
+        )
+
     def test_rejects_changed_stage_started_at(self):
         from app.workflows.stage_execution_record import StageExecutionRecord
         from app.workflows.workflow_stage_status import WorkflowStageStatus
@@ -591,6 +684,9 @@ class TestSQLiteWorkflowExecutionRepository(unittest.TestCase):
         from app.workflows.workflow_stage_status import WorkflowStageStatus
 
         self.prepare_attempt()
+        initial = self.create_stage_record()
+        self.repository.save_stage_record(initial)
+
         finished_at = self.created_at + timedelta(minutes=2)
         record = self.create_stage_record(
             status=WorkflowStageStatus.FAILED,
@@ -605,6 +701,210 @@ class TestSQLiteWorkflowExecutionRepository(unittest.TestCase):
         self.assertEqual(result.finished_at, finished_at)
         self.assertEqual(result.error, "Research stage failed.")
 
+
+    def create_checkpoint(
+        self,
+        execution_id="32345678-1234-4234-8234-123456789abc",
+        stage_order=1,
+        stage_name="research",
+        checkpoint_sequence=1,
+        checkpoint_id="52345678-1234-4234-8234-123456789abc",
+        payload=None,
+    ):
+        from app.workflows.workflow_checkpoint import WorkflowCheckpoint
+
+        return WorkflowCheckpoint(
+            checkpoint_id=checkpoint_id,
+            execution_id=execution_id,
+            stage_order=stage_order,
+            stage_name=stage_name,
+            checkpoint_sequence=checkpoint_sequence,
+            schema_version=1,
+            payload=payload or {"result": "completed"},
+            created_at=self.created_at,
+        )
+
+    def prepare_completed_stage(self):
+        from app.workflows.workflow_stage_status import WorkflowStageStatus
+
+        self.prepare_attempt()
+        initial = self.create_stage_record()
+        self.repository.save_stage_record(initial)
+
+        record = self.create_stage_record(
+            status=WorkflowStageStatus.COMPLETED,
+            finished_at=self.created_at + timedelta(minutes=1),
+        )
+        self.repository.save_stage_record(record)
+        return record
+
+    def test_saves_and_retrieves_checkpoint(self):
+        self.prepare_completed_stage()
+        checkpoint = self.create_checkpoint(
+            payload={"items": [1, 2], "result": "completed"}
+        )
+
+        self.repository.save_checkpoint(checkpoint)
+
+        stored = self.repository.get_checkpoint_by_id(
+            checkpoint.checkpoint_id
+        )
+        self.assertEqual(stored, checkpoint)
+        self.assertEqual(stored.payload, checkpoint.payload)
+
+    def test_returns_checkpoints_ordered_by_sequence(self):
+        self.prepare_completed_stage()
+        second = self.create_checkpoint(
+            checkpoint_sequence=2,
+            checkpoint_id="62345678-1234-4234-8234-123456789abc",
+        )
+        first = self.create_checkpoint()
+
+        self.repository.save_checkpoint(second)
+        self.repository.save_checkpoint(first)
+
+        results = self.repository.get_checkpoints(first.execution_id)
+        self.assertEqual(
+            [item.checkpoint_sequence for item in results],
+            [1, 2],
+        )
+
+    def test_returns_latest_checkpoint(self):
+        self.prepare_completed_stage()
+        first = self.create_checkpoint()
+        latest = self.create_checkpoint(
+            checkpoint_sequence=2,
+            checkpoint_id="62345678-1234-4234-8234-123456789abc",
+        )
+
+        self.repository.save_checkpoint(first)
+        self.repository.save_checkpoint(latest)
+
+        self.assertEqual(
+            self.repository.get_latest_checkpoint(first.execution_id),
+            latest,
+        )
+
+    def test_returns_empty_results_for_unknown_checkpoint_scope(self):
+        unknown_id = "72345678-1234-4234-8234-123456789abc"
+
+        self.assertIsNone(self.repository.get_checkpoint_by_id(unknown_id))
+        self.assertEqual(self.repository.get_checkpoints(unknown_id), [])
+        self.assertIsNone(self.repository.get_latest_checkpoint(unknown_id))
+
+    def test_rejects_checkpoint_for_missing_attempt(self):
+        checkpoint = self.create_checkpoint(
+            execution_id="42345678-1234-4234-8234-123456789abc"
+        )
+
+        with self.assertRaisesRegex(ValueError, "existing execution attempt"):
+            self.repository.save_checkpoint(checkpoint)
+
+    def test_rejects_checkpoint_for_missing_stage(self):
+        self.prepare_attempt()
+        checkpoint = self.create_checkpoint(stage_order=2)
+
+        with self.assertRaisesRegex(ValueError, "existing stage record"):
+            self.repository.save_checkpoint(checkpoint)
+
+    def test_rejects_checkpoint_with_mismatched_stage_name(self):
+        self.prepare_completed_stage()
+        checkpoint = self.create_checkpoint(stage_name="generation")
+
+        with self.assertRaisesRegex(ValueError, "stage_name"):
+            self.repository.save_checkpoint(checkpoint)
+
+    def test_rejects_checkpoint_for_incomplete_stage(self):
+        self.prepare_attempt()
+        self.repository.save_stage_record(self.create_stage_record())
+        checkpoint = self.create_checkpoint()
+
+        with self.assertRaisesRegex(ValueError, "completed stage"):
+            self.repository.save_checkpoint(checkpoint)
+
+    def test_rejects_concurrent_duplicate_checkpoint_sequence(self):
+        self.prepare_completed_stage()
+
+        checkpoints = [
+            self.create_checkpoint(),
+            self.create_checkpoint(
+                checkpoint_id="62345678-1234-4234-8234-123456789abc",
+            ),
+        ]
+        barrier = threading.Barrier(2)
+        outcomes = []
+
+        def save_checkpoint(checkpoint):
+            try:
+                barrier.wait(timeout=5)
+                self.repository.save_checkpoint(checkpoint)
+                outcomes.append(("success", None))
+            except Exception as error:
+                outcomes.append(("error", error))
+
+        threads = [
+            threading.Thread(target=save_checkpoint, args=(checkpoint,))
+            for checkpoint in checkpoints
+        ]
+
+        for thread in threads:
+            thread.start()
+
+        for thread in threads:
+            thread.join(timeout=10)
+
+        self.assertTrue(
+            all(not thread.is_alive() for thread in threads),
+            "Concurrent checkpoint threads did not finish.",
+        )
+
+        successes = [item for item in outcomes if item[0] == "success"]
+        errors = [item[1] for item in outcomes if item[0] == "error"]
+
+        self.assertEqual(len(outcomes), 2)
+        self.assertEqual(len(successes), 1)
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], sqlite3.IntegrityError)
+
+        stored = self.repository.get_checkpoints(
+            checkpoints[0].execution_id
+        )
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0].checkpoint_sequence, 1)
+
+    def test_rejects_duplicate_checkpoint_id(self):
+        self.prepare_completed_stage()
+        first = self.create_checkpoint()
+        duplicate = self.create_checkpoint(
+            checkpoint_sequence=2,
+        )
+
+        self.repository.save_checkpoint(first)
+
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.repository.save_checkpoint(duplicate)
+
+        self.assertEqual(
+            len(self.repository.get_checkpoints(first.execution_id)),
+            1,
+        )
+
+    def test_rejects_duplicate_checkpoint_sequence(self):
+        self.prepare_completed_stage()
+        first = self.create_checkpoint()
+        duplicate = self.create_checkpoint(
+            checkpoint_id="62345678-1234-4234-8234-123456789abc"
+        )
+
+        self.repository.save_checkpoint(first)
+
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.repository.save_checkpoint(duplicate)
+
+        self.assertEqual(
+            len(self.repository.get_checkpoints(first.execution_id)),
+            1,
+        )
 
     def test_finalizes_workflow_and_attempt_atomically(self):
         self.repository.save(

@@ -37,6 +37,7 @@ class SQLiteWorkflowDatabaseBackup(WorkflowDatabaseBackupPort):
         "workflow_executions",
         "execution_attempts",
         "stage_execution_records",
+        "workflow_checkpoints",
     }
 
     def __init__(

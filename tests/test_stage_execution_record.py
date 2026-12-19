@@ -69,7 +69,8 @@ class TestStageExecutionRecord(unittest.TestCase):
 
     def test_accepts_skipped_record(self):
         record = self.create_record(
-            status=WorkflowStageStatus.SKIPPED
+            status=WorkflowStageStatus.SKIPPED,
+            finished_at=self.started_at,
         )
 
         self.assertEqual(record.status, WorkflowStageStatus.SKIPPED)
@@ -142,7 +143,10 @@ class TestStageExecutionRecord(unittest.TestCase):
 
     def test_failed_record_requires_error(self):
         with self.assertRaises(ValueError):
-            self.create_record(status=WorkflowStageStatus.FAILED)
+            self.create_record(
+                status=WorkflowStageStatus.FAILED,
+                finished_at=self.started_at,
+            )
 
     def test_only_failed_record_may_contain_error(self):
         with self.assertRaises(ValueError):
@@ -152,6 +156,7 @@ class TestStageExecutionRecord(unittest.TestCase):
         with self.assertRaises(TypeError):
             self.create_record(
                 status=WorkflowStageStatus.FAILED,
+                finished_at=self.started_at,
                 error=123,
             )
 

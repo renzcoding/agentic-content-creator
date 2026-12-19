@@ -26,6 +26,10 @@ class TestBaseWorkflowExecutionRepository(unittest.TestCase):
             "get_attempts",
             "save_stage_record",
             "get_stage_records",
+            "save_checkpoint",
+            "get_checkpoint_by_id",
+            "get_checkpoints",
+            "get_latest_checkpoint",
         }
 
         self.assertTrue(

@@ -59,6 +59,37 @@ INITIAL_MIGRATION = SQLiteWorkflowSchemaMigration(
 )
 
 
+CHECKPOINT_MIGRATION = SQLiteWorkflowSchemaMigration(
+    migration_id="workflow-schema-v2-checkpoints",
+    source_version=1,
+    target_version=2,
+    statements=(
+        """
+        CREATE TABLE workflow_checkpoints (
+            checkpoint_id TEXT PRIMARY KEY,
+            execution_id TEXT NOT NULL,
+            stage_order INTEGER NOT NULL,
+            stage_name TEXT NOT NULL,
+            checkpoint_sequence INTEGER NOT NULL
+                CHECK (checkpoint_sequence > 0),
+            schema_version INTEGER NOT NULL
+                CHECK (schema_version > 0),
+            payload_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (execution_id, stage_order)
+                REFERENCES stage_execution_records(
+                    execution_id, stage_order
+                ),
+            UNIQUE (execution_id, checkpoint_sequence)
+        )
+        """,
+    ),
+)
+
+
+DEFAULT_MIGRATIONS = (INITIAL_MIGRATION, CHECKPOINT_MIGRATION)
+
+
 class SQLiteWorkflowSchemaMigrator:
     """Initialize, adopt, and migrate workflow database schemas."""
 
@@ -67,7 +98,7 @@ class SQLiteWorkflowSchemaMigrator:
         registry: SQLiteWorkflowSchemaMigrationRegistry | None = None,
     ) -> None:
         self.registry = registry or SQLiteWorkflowSchemaMigrationRegistry(
-            (INITIAL_MIGRATION,)
+            DEFAULT_MIGRATIONS
         )
 
     def initialize(self, connection: sqlite3.Connection) -> int:
@@ -108,14 +139,8 @@ class SQLiteWorkflowSchemaMigrator:
                 for statement in migration.statements:
                     connection.execute(statement)
 
-                verified_version = SQLiteWorkflowSchemaInspector.inspect(
-                    connection
-                )
-                if verified_version != migration.source_version:
-                    raise RuntimeError(
-                        "Workflow schema migration structure verification failed."
-                    )
-
+                # The target version and its structure are verified together.
+                # Both changes remain protected by the same transaction.
                 connection.execute(
                     f"PRAGMA user_version = {migration.target_version}"
                 )

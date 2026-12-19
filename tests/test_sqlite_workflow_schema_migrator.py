@@ -19,22 +19,22 @@ class TestSQLiteWorkflowSchemaMigrator(unittest.TestCase):
     def tearDown(self):
         self.connection.close()
 
-    def test_initializes_empty_database_to_version_one(self):
+    def test_initializes_empty_database_to_version_two(self):
         version = self.migrator.initialize(self.connection)
 
-        self.assertEqual(version, 1)
+        self.assertEqual(version, 2)
         self.assertEqual(
             self.connection.execute("PRAGMA user_version").fetchone()[0],
-            1,
+            2,
         )
         self.assertEqual(
             SQLiteWorkflowSchemaInspector.inspect(self.connection),
-            1,
+            2,
         )
 
     def test_initialization_is_idempotent(self):
-        self.assertEqual(self.migrator.initialize(self.connection), 1)
-        self.assertEqual(self.migrator.initialize(self.connection), 1)
+        self.assertEqual(self.migrator.initialize(self.connection), 2)
+        self.assertEqual(self.migrator.initialize(self.connection), 2)
 
     def test_adopts_legacy_schema_without_modifying_records(self):
         self.connection.executescript(
@@ -88,7 +88,7 @@ class TestSQLiteWorkflowSchemaMigrator(unittest.TestCase):
             "SELECT workflow_id, status FROM workflow_executions"
         ).fetchone()
 
-        self.assertEqual(version, 1)
+        self.assertEqual(version, 2)
         self.assertEqual(row, ("legacy-1", "completed"))
 
     def test_rejects_incompatible_schema_without_modification(self):
