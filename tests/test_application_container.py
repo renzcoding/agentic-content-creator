@@ -366,6 +366,38 @@ class TestApplicationContainer(unittest.TestCase):
             second.workflow_execution_repository,
         )
 
+    def test_container_exposes_idempotency_repository(self):
+        from app.workflows.sqlite_idempotency_repository import (
+            SQLiteIdempotencyRepository,
+        )
+
+        container = create_application_container()
+
+        self.assertIsInstance(
+            container.idempotency_repository,
+            SQLiteIdempotencyRepository,
+        )
+
+    def test_idempotency_repository_uses_configured_database_path(self):
+        from pathlib import Path
+        from config.settings import IDEMPOTENCY_SQLITE_PATH
+
+        container = create_application_container()
+
+        self.assertEqual(
+            container.idempotency_repository.database_path,
+            Path(IDEMPOTENCY_SQLITE_PATH),
+        )
+
+    def test_each_container_has_independent_idempotency_repository(self):
+        first = create_application_container()
+        second = create_application_container()
+
+        self.assertIsNot(
+            first.idempotency_repository,
+            second.idempotency_repository,
+        )
+
     def test_workflow_execution_persistence_service_uses_shared_dependencies(self):
         from app.application import WorkflowExecutionPersistenceService
 

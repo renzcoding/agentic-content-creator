@@ -6,6 +6,7 @@ CONVERSATION_STORAGE_BACKEND = "json"
 CONVERSATION_JSON_PATH = "outputs/conversations.json"
 CONVERSATION_SQLITE_PATH = "outputs/conversations.db"
 WORKFLOW_SQLITE_PATH = "outputs/workflow_executions.db"
+IDEMPOTENCY_SQLITE_PATH = "outputs/idempotency_operations.db"
 
 # Maximum number of relevance-ranked older messages included in LLM prompts.
 RELEVANT_CONTEXT_LIMIT = 5

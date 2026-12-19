@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from config.settings import WORKFLOW_SQLITE_PATH
+from config.settings import IDEMPOTENCY_SQLITE_PATH, WORKFLOW_SQLITE_PATH
 
 from app.application.content_workflow_service import ContentWorkflowService
 from app.application.workflow_checkpoint_snapshot_builder import (
@@ -58,6 +58,9 @@ from app.workflows.workflow_orchestrator import WorkflowOrchestrator
 from app.workflows.sqlite_workflow_execution_repository import (
     SQLiteWorkflowExecutionRepository,
 )
+from app.workflows.sqlite_idempotency_repository import (
+    SQLiteIdempotencyRepository,
+)
 from app.infrastructure.persistence.sqlite.sqlite_workflow_database_backup import (
     SQLiteWorkflowDatabaseBackup,
 )
@@ -93,6 +96,7 @@ class ApplicationContainer:
     workflow_orchestrator: WorkflowOrchestrator
     workflow_lifecycle_manager_factory: WorkflowLifecycleManagerFactory
     workflow_execution_repository: SQLiteWorkflowExecutionRepository
+    idempotency_repository: SQLiteIdempotencyRepository
     workflow_checkpoint_snapshot_builder: WorkflowCheckpointSnapshotBuilder
     workflow_maintenance_coordinator: WorkflowMaintenanceCoordinator
     workflow_observability_logger: StandardLoggingAdapter
@@ -173,6 +177,9 @@ def create_application_container() -> ApplicationContainer:
     workflow_execution_repository = SQLiteWorkflowExecutionRepository(
         database_path=WORKFLOW_SQLITE_PATH,
     )
+    idempotency_repository = SQLiteIdempotencyRepository(
+        database_path=IDEMPOTENCY_SQLITE_PATH,
+    )
     workflow_checkpoint_snapshot_builder = (
         WorkflowCheckpointSnapshotBuilder()
     )
@@ -229,6 +236,7 @@ def create_application_container() -> ApplicationContainer:
         workflow_orchestrator=workflow_orchestrator,
         workflow_lifecycle_manager_factory=workflow_lifecycle_manager_factory,
         workflow_execution_repository=workflow_execution_repository,
+        idempotency_repository=idempotency_repository,
         workflow_checkpoint_snapshot_builder=(
             workflow_checkpoint_snapshot_builder
         ),
